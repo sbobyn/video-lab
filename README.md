@@ -119,6 +119,7 @@ No automatic update/sync is installed. [Rollback and exceptional updates](docs/s
 - [Phone](docs/director-phone.md), [gamepad](docs/gamepad.md), [MCP agent setup](docs/agent-setup.md). These integrations need their own setup and qualification.
 - [Report a problem](docs/reporting.md): review/redact copied diagnostics before sharing. [GitHub issues](https://github.com/sbobyn/video-lab/issues).
 - [Architecture](docs/status.md#maintained-architecture-and-repo-map), [onboarding plan](docs/onboarding.md), [Linear project](https://linear.app/sbobyn/project/video-lab-e5d16e6a9ac6).
+- [Experience review and feature purposes](docs/design/experience-review.md), [proposed local/Cloud execution and project-sharing architecture](docs/workflow-architecture.md).
 
 The [public demo](https://sbobyn.github.io/video-lab/) is read-only; its renamed Pages
 deployment remains unqualified. Use the local app for this review.

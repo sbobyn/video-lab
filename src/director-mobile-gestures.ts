@@ -1,3 +1,4 @@
+import { preferences } from './director-preferences';
 // Touch layer over the viewport canvas. Plain taps, orbit and pinch-zoom stay with the scene and OrbitControls;
 // a finger that lands on the selected object is taken over here: drag = move on the floor, twist = rotate, pinch = resize.
 import { snap } from '../shared/editor-controls.mjs';
@@ -10,7 +11,7 @@ import { toast } from './director-common';
 type Mode = 'pending' | 'pass' | 'move' | 'modal' | 'two' | 'done';
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
-export function installGestures(c: MobileCtx) {
+export function installGestures(c: MobileCtx, active = () => true) {
   const canvas = c.viewport.querySelector<HTMLCanvasElement>('canvas.main')!;
   const pts = new Map<number, Pt & { x0: number; y0: number }>();
   const synth = new WeakSet<Event>();
@@ -47,7 +48,7 @@ export function installGestures(c: MobileCtx) {
     if (!mv) return;
     const hit = floorAt(p.x, p.y, mv.y); if (!hit) return;
     let dx = hit[0] - mv.hit0[0], dz = hit[2] - mv.hit0[2];
-    if (localStorage.getItem('previs.snap') === '1') { const s = c.scene.gridStep(); dx = snap(dx, s); dz = snap(dz, s); }
+    if (preferences.getItem('previs.snap') === '1') { const s = c.scene.gridStep(); dx = snap(dx, s); dz = snap(dz, s); }
     for (const [id, s] of mv.starts) { const e = c.entity(id); if (e) e.position = [s[0] + dx, s[1], s[2] + dz]; }
     c.scene.sync(c.project(), c.shot());
   }
@@ -64,7 +65,7 @@ export function installGestures(c: MobileCtx) {
   const cancelAll = () => { clearTimeout(lp); if (mode === 'move') endMove(false); if (mode === 'modal' && c.scene.modalActive()) c.scene.finishModal(false); mode = 'done'; };
 
   function down(ev: PointerEvent) {
-    if (ev.pointerType === 'mouse' || ev.target !== canvas || c.step() === 'cut') return;
+    if (!active() || ev.pointerType === 'mouse' || ev.target !== canvas || c.step() === 'cut') return;
     pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY });
     if (pts.size === 1) {
       mode = 'pending'; t0 = performance.now(); on = null; owned.clear();
@@ -130,5 +131,6 @@ export function installGestures(c: MobileCtx) {
   addEventListener('pointermove', move, true);
   addEventListener('pointerup', up, true);
   addEventListener('pointercancel', up, true);
-  canvas.addEventListener('contextmenu', ev => ev.preventDefault());
+  canvas.addEventListener('contextmenu', ev => { if (active()) ev.preventDefault(); });
+  return { cancel() { cancelAll(); pts.clear(); owned.clear(); mode = null; on = null; modalKind = null; } };
 }

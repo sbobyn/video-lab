@@ -231,7 +231,7 @@ dialog { background: var(--card); color: var(--ink); border: 1px solid var(--lin
 dialog::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
 .dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 0; box-shadow: var(--sh-3); overflow: hidden; }
 .dialog-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
-.dialog-head h2 { margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: var(--track-tight); flex: 1; }
+.dialog-head h2 { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: var(--fs-xl); font-weight: 600; letter-spacing: var(--track-tight); flex: 1; }
 .dialog-head .sub { color: var(--ink-3); font-size: var(--fs-sm); }
 .dialog-body { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
 .dialog-body ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 12px; color: var(--muted); }
@@ -281,7 +281,7 @@ dialog::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
 .skip-links { position: absolute; top: 0; left: 0; z-index: 100; }
 .skip-link { position: absolute; top: 6px; left: 8px; white-space: nowrap; padding: 8px 14px; border-radius: var(--r-full); background: var(--ink); color: var(--on-ink); font-weight: 600; text-decoration: none; box-shadow: var(--sh-pop); transform: translateY(-200%); }
 .skip-link:focus { transform: none; outline: none; box-shadow: var(--focus), var(--sh-pop); }
-:is(body.m-compact, body.m-medium) .skip-links { display: none; }
+/* Skip links stay keyboard-accessible in every responsive tier. */
 .ws-top {
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--paper); min-width: 0;
   & .top-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -494,8 +494,8 @@ dialog::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
 .coach > span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @keyframes coach-in { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .coach.held { display: none; } /* waits until the first-run card is gone */
-.first-run { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; padding: 20px; background: radial-gradient(ellipse at center, rgba(18,17,16,.35), rgba(18,17,16,.7)); pointer-events: none; }
-.fr-card { pointer-events: auto; width: min(460px, 100%); background: var(--card); color: var(--ink); border-radius: var(--r-lg); padding: 18px 20px 20px; box-shadow: var(--sh-3); animation: pop-in var(--t-reveal) var(--ease-out); }
+.first-run { position: absolute; inset: 0; min-height: 0; overflow: hidden; z-index: 6; display: grid; place-items: center; padding: 20px; background: radial-gradient(ellipse at center, rgba(18,17,16,.35), rgba(18,17,16,.7)); pointer-events: none; }
+.fr-card { pointer-events: auto; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; width: min(460px, 100%); background: var(--card); color: var(--ink); border-radius: var(--r-lg); padding: 18px 20px 20px; box-shadow: var(--sh-3); animation: pop-in var(--t-reveal) var(--ease-out); }
 .fr-head { display: flex; align-items: center; justify-content: space-between; }
 .fr-card h2 { font-size: var(--fs-xl); letter-spacing: var(--track-tight); margin: 6px 0 14px; font-weight: 650; }
 .fr-card ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }

@@ -27,6 +27,40 @@ export function tierOf(mm: (q: string) => { matches: boolean }): { tier: Tier; t
   return { tier, touch, short: !!tier && short, classes };
 }
 
+
+/** Observe every tier input as one current state, without timers, reloads or duplicate notifications. */
+export function watchTier(mm: (q: string) => { matches: boolean; addEventListener(type: 'change', fn: () => void): void }, change: (next: ReturnType<typeof tierOf>) => void) {
+  let current = tierOf(mm);
+  const update = () => {
+    const next = tierOf(mm);
+    if (next.tier === current.tier && next.touch === current.touch && next.short === current.short) return;
+    current = next; change(next);
+  };
+  for (const q of Object.values(QUERIES)) mm(q).addEventListener('change', update);
+}
+
+/** Remember stable DOM slots before a responsive shell re-homes its controls.
+ * Restore the original nodes, not clones: inputs, handlers and media state remain owned by their callers. */
+export function nodeHomes(nodes: (Node | null | undefined)[]) {
+  const entries = [...new Set(nodes.filter((n): n is Node => !!n))].flatMap(node => {
+    if (!node.parentNode) return [];
+    const slot = node.ownerDocument!.createComment('responsive control');
+    node.parentNode.insertBefore(slot, node);
+    return [{ node, slot }];
+  });
+  return { restore() { for (const { node, slot } of entries) slot.parentNode?.insertBefore(node, slot.nextSibling); } };
+}
+
+/** Roving keyboard navigation for a small, ordered tab/radio group. */
+export function groupIndex(key: string, current: number, count: number): number | null {
+  if (!count) return null;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (current + 1) % count;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (current + count - 1) % count;
+  return null;
+}
+
 const ORDER: Detent[] = ['peek', 'half', 'full'];
 /** Where a sheet settles after a drag: a flick (|vy| ≥ 0.5 px/ms) moves one detent; otherwise the nearest by distance dragged.
  *  dy > 0 is downwards. Returns null to dismiss (dragged/flicked down past peek). */

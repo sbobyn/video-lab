@@ -640,7 +640,7 @@ export function createSequence(ctx: SequenceCtx) {
   }
   let timer = 0;
   return {
-    el, parts: { viewer: el.querySelector<HTMLElement>('.sq-viewer')!, board, batch, toolbar: el.querySelector<HTMLElement>('.sq-toolbar')! }, // [mobile]
+    el, parts: { viewer: el.querySelector<HTMLElement>('.sq-viewer')!, board, batch, totals, toolbar: el.querySelector<HTMLElement>('.sq-toolbar')! }, // [mobile]
     mobile(o: Pick<SequenceCtx, 'rowTemplate'>) { Object.assign(ctx, o); if (!el.hidden) draw(); }, // [mobile]
     async show(on: boolean) {
       el.hidden = !on;

@@ -1,3 +1,4 @@
+import { preferences } from './director-preferences';
 // Mobile layer (compact phones, medium tablets): app bar, Build · Shoot · Cut tab bar, bottom sheets.
 // The same modules render everything; this file re-homes their elements and talks to director.ts through `host`.
 import './director-mobile.css';
@@ -12,7 +13,7 @@ import type { createDirectorScene } from './director-scene';
 import type { createSequence, RowParts } from './director-sequence';
 import { openSheet, actionSheet, confirmSheet, icon, openSheets, installSheetHistory } from './director-mobile-sheet';
 import type { Sheet } from './director-mobile-sheet';
-import { tierOf, QUERIES, reorderIndex, pickLabels, floorHit, LIFT_MS, SLOP } from './director-mobile-core';
+import { tierOf, watchTier, nodeHomes, groupIndex, reorderIndex, pickLabels, floorHit, LIFT_MS, SLOP } from './director-mobile-core';
 import { installGestures } from './director-mobile-gestures';
 import { openCameraMode } from './director-mobile-camera';
 
@@ -39,16 +40,21 @@ export function initMobile(host: MobileHost): MobileApi | null {
   const body = document.body;
   let t = tierOf(q => matchMedia(q));
   const setClasses = () => { body.classList.remove('m-compact', 'm-medium', 'm-short', 'm-touch'); body.classList.add(...t.classes); };
-  setClasses();
-  let reload = 0;
-  for (const q of Object.values(QUERIES)) matchMedia(q).addEventListener('change', () => {
-    const next = tierOf(x => matchMedia(x));
-    if (!!next.tier !== !!t.tier) { clearTimeout(reload); reload = window.setTimeout(() => location.reload(), 300); return; } // desktop ⇄ mobile: rebuild from scratch
-    t = next; setClasses();
-  });
-  if (!t.tier) return null;
-  installSheetHistory();
-
+  // Both shells share the same controls. Keep the original slots before constructing the compact shell;
+  // crossing a breakpoint re-homes those nodes instead of reloading the page or discarding dialog drafts.
+  const pip = host.top.querySelector<HTMLElement>('.jobs-pip');
+  const parts = host.sequence.parts;
+  const exportBlock = parts.viewer.querySelector<HTMLElement>('.sq-export');
+  const playSeq = parts.viewer.querySelector<HTMLElement>('.sq-playcut');
+  const missing = parts.toolbar.querySelector<HTMLElement>('button[title^="Capture the camera video"]');
+  const transportTrack = host.transport.scrub.parentElement!;
+  const homes = nodeHomes([host.titleInput, host.undoBtn, pip, host.modeSeg, host.snapBtn, host.shotList,
+    host.transport.playBtn, transportTrack, host.transport.timeOut, host.readiness, host.shotPane,
+    host.actionBar, host.filterInput, host.outline, parts.viewer, exportBlock, playSeq, missing]);
+  const coachText = host.coach.children[1];
+  const desktopCoach = coachText ? Array.from(coachText.childNodes) : [];
+  const mobileCoach = [h('b', {}, 'Drag'), document.createTextNode(' to orbit · '), h('b', {}, 'pinch'), document.createTextNode(' to zoom · '), h('b', {}, 'tap'), document.createTextNode(' to select')];
+  let historyInstalled = false;
   const P = () => host.project(), S = () => host.shot();
   const refUrl = (file: string) => `/director-refs/${P().id}/${file}`;
   let step: Step = 'build';
@@ -56,7 +62,7 @@ export function initMobile(host: MobileHost): MobileApi | null {
   // ---------- App bar ----------
   const sub = h('small', { class: 'm-sub' });
   const pipSlot = h('span', { class: 'm-pipslot' });
-  const pip = host.top.querySelector('.jobs-pip'); if (pip) pipSlot.append(pip);
+  if (pip) pipSlot.append(pip);
   const more = h('button', { class: 'm-ib m-more', type: 'button', 'aria-label': 'More actions', 'aria-haspopup': 'dialog', onclick: () => openMenu() }, icon('more'));
   const pickBtn = h('button', { class: 'm-ib m-pickbtn', type: 'button', 'aria-label': 'Select shots to generate', 'aria-pressed': 'false', onclick: () => setPicking(!picking) }, icon('check'));
   host.undoBtn.classList.add('m-undo');
@@ -83,17 +89,16 @@ export function initMobile(host: MobileHost): MobileApi | null {
   const frameBtn = h('button', { class: 'm-fab frame', type: 'button', 'aria-label': 'Frame the selection, or everything', onclick: () => host.frameSelected() }, icon('frame'));
   const modebar = h('div', { class: 'm-modebar' }, host.modeSeg, host.snapBtn);
   host.viewport.append(h('div', { class: 'm-vpside' }, fabScene, fabAdd), frameBtn, modebar);
-  const coachText = host.coach.children[1];
-  coachText?.replaceChildren(h('b', {}, 'Drag'), ' to orbit · ', h('b', {}, 'pinch'), ' to zoom · ', h('b', {}, 'tap'), ' to select');
+  coachText?.replaceChildren(...mobileCoach);
   const addCard = h('button', { class: 'shot m-addshot', type: 'button', 'aria-label': 'New shot', onclick: () => void host.addShot() }, h('span', { class: 'shot-frame' }, '+'), h('span', { class: 'info' }, h('span', { class: 'title' }, 'New shot')));
   const strip = h('div', { class: 'm-shotstrip' }, host.shotList);
   host.stage.after(strip);
   longPress(host.shotList, '.shot:not(.m-addshot)', el => shotActions(Array.from(host.shotList.querySelectorAll('.shot:not(.m-addshot)')).indexOf(el)));
   // Labels are buttons on touch: tap selects.
-  host.labels.addEventListener('click', ev => { const id = (ev.target as HTMLElement).closest<HTMLElement>('.label')?.dataset.id; if (id) { host.selection.set([id], id); navigator.vibrate?.(8); } });
+  host.labels.addEventListener('click', ev => { if (!t.tier) return; const id = (ev.target as HTMLElement).closest<HTMLElement>('.label')?.dataset.id; if (id) { host.selection.set([id], id); navigator.vibrate?.(8); } });
 
   // ---------- Shoot: transport, switcher, readiness, segmented panel, action bar ----------
-  const transport = h('div', { class: 'm-transport' }, host.transport.playBtn, host.transport.scrub.parentElement!, host.transport.timeOut);
+  const transport = h('div', { class: 'm-transport' }, host.transport.playBtn, transportTrack, host.transport.timeOut);
   host.viewport.after(transport);
   const swThumb = h('canvas', { width: 96, height: 54, 'aria-hidden': 'true' });
   const swNum = h('span', { class: 'm-sw-n mono' }), swTitle = h('span', { class: 'm-sw-t' });
@@ -102,8 +107,10 @@ export function initMobile(host: MobileHost): MobileApi | null {
   const stepShot = (d: number) => { const list = P().shots, i = list.findIndex(s => s.id === S().id) + d; if (list[i]) host.selectShot(list[i].id); };
   const prev = h('button', { class: 'm-ib', type: 'button', 'aria-label': 'Previous shot', onclick: () => stepShot(-1) }, '‹');
   const next = h('button', { class: 'm-ib', type: 'button', 'aria-label': 'Next shot', onclick: () => stepShot(1) }, '›');
-  let seg = localStorage.getItem('previs.m.seg') || 'camera';
-  const segBtns = SEGS.map(([k, label]) => h('button', { type: 'button', role: 'radio', 'data-seg': k, 'aria-checked': 'false', onclick: () => { seg = k; localStorage.setItem('previs.m.seg', k); applySeg(); host.wsBody.scrollTo({ top: 0 }); } }, label));
+  let savedSegment: string | null = null;
+  try { savedSegment = preferences.getItem('previs.m.seg'); } catch {}
+  let seg = SEGS.some(([key]) => key === savedSegment) ? savedSegment! : 'camera';
+  const segBtns = SEGS.map(([k, label]) => h('button', { type: 'button', role: 'radio', 'data-seg': k, 'aria-checked': 'false', onclick: () => { seg = k; try { preferences.setItem('previs.m.seg', k); } catch {} applySeg(); host.wsBody.scrollTo({ top: 0 }); } }, label));
   const segBar = h('div', { class: 'm-seg m-shootseg', role: 'radiogroup', 'aria-label': 'Shot panel' }, ...segBtns);
   const phoneCard = h('button', { class: 'm-flycard', type: 'button', onclick: () => void openCameraMode(ext) }, icon('phone'), h('span', {}, h('b', {}, 'This phone'), h('small', {}, 'Hold it like a camera to aim the shot')), icon('chev'));
   const shootBody = h('div', { class: 'm-shootbody' }, h('div', { class: 'm-switchrow' }, prev, switcher, next), host.readiness, segBar, host.shotPane);
@@ -111,12 +118,14 @@ export function initMobile(host: MobileHost): MobileApi | null {
   host.app.append(host.actionBar, tabbar, stepPill);
   host.app.prepend(appbar);
   host.readiness.addEventListener('click', ev => {
+    if (!t.tier) return;
     const label = (ev.target as HTMLElement).closest('.rd')?.querySelector('.rd-label')?.textContent || '';
     const k = label === 'Cast' ? 'cast' : label === 'Blockout' ? 'camera' : label ? 'video' : '';
     if (k) { ev.stopImmediatePropagation(); seg = k; applySeg(); }
   }, true);
   function applySeg() {
-    segBtns.forEach(b => { const on = b.dataset.seg === seg; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+    if (!t.tier) return;
+    segBtns.forEach(b => { const on = b.dataset.seg === seg; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
     host.shotPane.querySelectorAll<HTMLElement>(':scope > .sec').forEach(s => {
       const on = s.dataset.sec === seg || (seg === 'video' && s.dataset.sec === 'more');
       s.classList.toggle('m-on', on);
@@ -162,12 +171,14 @@ export function initMobile(host: MobileHost): MobileApi | null {
   }
 
   // ---------- Cut: player above the list, compact rows, Shot sheet ----------
-  const seq = host.sequence, parts = seq.parts;
+  const seq = host.sequence;
   parts.board.parentElement!.prepend(parts.viewer);
-  const exportBlock = parts.viewer.querySelector('.sq-export'); if (exportBlock) parts.board.after(exportBlock);
-  const playSeq = parts.viewer.querySelector('.sq-playcut'); if (playSeq) { playSeq.classList.add('m-playfilm'); parts.toolbar.prepend(playSeq); }
-  const missing = parts.toolbar.querySelector<HTMLElement>('button[title^="Capture the camera video"]'); if (missing) { missing.classList.add('m-missing'); parts.toolbar.after(missing); }
-  playerBar(parts.viewer.querySelector<HTMLVideoElement>('.sq-screen > video:not(.sq-over)'));
+  if (exportBlock) parts.board.after(exportBlock);
+  if (playSeq) { playSeq.classList.add('m-playfilm'); parts.toolbar.prepend(playSeq); }
+  if (missing) { missing.classList.add('m-missing'); parts.toolbar.after(missing); }
+  const previewVideo = parts.viewer.querySelector<HTMLVideoElement>('.sq-screen > video:not(.sq-over)');
+  const desktopVideoControls = previewVideo?.controls ?? false;
+  const playbackBar = playerBar(previewVideo);
   const rowParts = new Map<string, RowParts>();
   let shotSheet: { sheet: Sheet; id: string } | null = null, picking = false;
   function setPicking(on: boolean) { picking = on; pickBtn.setAttribute('aria-pressed', String(on)); pickBtn.classList.toggle('on', on); seq.el.classList.toggle('m-picking', on); }
@@ -238,7 +249,9 @@ export function initMobile(host: MobileHost): MobileApi | null {
     prog.oninput = () => { if (v.duration > 0) v.currentTime = (Number(prog.value) / 1000) * v.duration; };
     const sync = () => { prog.value = String(v.duration > 0 ? Math.round((v.currentTime / v.duration) * 1000) : 0); time.textContent = `${v.currentTime.toFixed(2)} / ${(v.duration || 0).toFixed(2)}`; play.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); play.classList.toggle('on', !v.paused); };
     for (const e of ['timeupdate', 'play', 'pause', 'loadedmetadata', 'emptied']) v.addEventListener(e, sync);
-    v.parentElement!.append(h('div', { class: 'm-pbar' }, play, prog, time));
+    const bar = h('div', { class: 'm-pbar' }, play, prog, time);
+    v.parentElement!.append(bar);
+    return bar;
   }
 
   // ---------- Sheets: Scene, Add, Object ----------
@@ -285,13 +298,14 @@ export function initMobile(host: MobileHost): MobileApi | null {
     ...[['move', 'Drag it', 'moves on the floor'], ['twist', 'Twist', 'two fingers rotate'], ['pinch', 'Pinch', 'on it resizes']].map(([i, b, s]) => h('div', {}, icon(i), h('b', {}, b), h('span', {}, s))));
   const kindTag = h('span', { class: 'm-kind' });
   function placeObject(pane: HTMLElement, id: string | null) {
+    if (!t.tier) return;
     body.classList.toggle('m-has-sel', !!id);
     if (!id) { if (objSheet) { const s = objSheet; objSheet = null; s.close(); } return; }
     const e = host.entity(id);
     pane.hidden = false;
     if (!objSheet || objSheet.closed()) {
       sceneSheet?.close();
-      const seen = Number(localStorage.getItem('previs.m.gesturecoach') || 0); localStorage.setItem('previs.m.gesturecoach', String(seen + 1));
+      const seen = Number(preferences.getItem('previs.m.gesturecoach') || 0); preferences.setItem('previs.m.gesturecoach', String(seen + 1));
       hints.hidden = seen >= 3 || step !== 'build';
       const s = openSheet({ title: e?.name || 'Object', kind: 'panel', detent: 'half', cls: 'm-objsheet', aside: kindTag, body: [objSummary, hints, pane], onClose: () => { if (objSheet === s) { objSheet = null; host.selection.clear(); } } });
       objSheet = s;
@@ -316,7 +330,7 @@ export function initMobile(host: MobileHost): MobileApi | null {
       { label: 'Guide', icon: 'guide', onPick: () => openJourney() },
       { label: 'Rename project', icon: 'edit', onPick: () => { host.titleInput.focus(); host.titleInput.select(); } },
       ...(DEMO ? [] : [{ label: 'Export project (.zip)', icon: 'download', onPick: () => { if (p) location.href = `/api/director/export?id=${p.id}`; } }]),
-      { label: 'Show tips again', icon: 'tips', onPick: () => { localStorage.removeItem('previs.coach.viewport'); localStorage.removeItem('previs.m.gesturecoach'); host.coach.hidden = false; } },
+      { label: 'Show tips again', icon: 'tips', onPick: () => { preferences.removeItem('previs.coach.viewport'); preferences.removeItem('previs.m.gesturecoach'); host.coach.hidden = false; } },
     ]);
   }
   function openShotList() {
@@ -332,70 +346,136 @@ export function initMobile(host: MobileHost): MobileApi | null {
   }
   function longPress(root: HTMLElement, sel: string, fire: (el: HTMLElement) => void) {
     let timer = 0, fired = false, start: { x: number; y: number } | null = null;
-    root.addEventListener('pointerdown', ev => { const el = (ev.target as HTMLElement).closest<HTMLElement>(sel); if (!el) return; fired = false; start = { x: ev.clientX, y: ev.clientY }; timer = window.setTimeout(() => { fired = true; navigator.vibrate?.(8); fire(el); }, 450); });
+    root.addEventListener('pointerdown', ev => { if (!t.tier) return; const el = (ev.target as HTMLElement).closest<HTMLElement>(sel); if (!el) return; fired = false; start = { x: ev.clientX, y: ev.clientY }; timer = window.setTimeout(() => { if (!t.tier || !el.isConnected) return; fired = true; navigator.vibrate?.(8); fire(el); }, 450); });
     root.addEventListener('pointermove', ev => { if (start && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > SLOP) clearTimeout(timer); });
     for (const k of ['pointerup', 'pointercancel']) root.addEventListener(k, () => { clearTimeout(timer); start = null; });
     root.addEventListener('click', ev => { if (fired) { ev.preventDefault(); ev.stopImmediatePropagation(); fired = false; } }, true);
-    root.addEventListener('contextmenu', ev => ev.preventDefault());
+    root.addEventListener('contextmenu', ev => { if (t.tier) ev.preventDefault(); });
   }
 
   // ---------- Existing dialogs become full-screen task sheets ----------
   const TASK = 'dialog.render, dialog.jobs-sheet, dialog.assets, dialog.confirm, dialog.claude-help, dialog.looks, dialog.ds-dialog, dialog.editor, #journey-dialog, #phone-dialog, #connect-dialog';
-  const markDialogs = () => document.querySelectorAll<HTMLElement>(TASK).forEach(d => {
+  const markDialogs = (created = false) => { if (!t.tier) return; document.querySelectorAll<HTMLElement>(TASK).forEach(d => {
     if (d.classList.contains('m-task')) return;
     d.classList.add('m-task');
-    // Blockout capture on a phone defaults to 640×360 (the dialog offers both).
-    if (body.classList.contains('m-compact')) d.querySelectorAll<HTMLInputElement>('dialog.render input[name="res"], .render-steps input[name="res"]')[1]?.click();
-  });
-  new MutationObserver(markDialogs).observe(body, { childList: true });
+    // Default a newly opened phone capture to 360p; never change an existing dialog's choice on resize.
+    if (created && t.tier === 'compact') d.querySelectorAll<HTMLInputElement>('dialog.render input[name="res"], .render-steps input[name="res"]')[1]?.click();
+  }); };
+  new MutationObserver(() => markDialogs(true)).observe(body, { childList: true });
   markDialogs();
 
   // ---------- Live state ----------
   function refresh() {
+    if (!t.tier) return;
     const p = P(); if (!p) return;
     const s = S(), i = p.shots.indexOf(s);
     if (host.shotList.lastElementChild !== addCard) host.shotList.append(addCard);
     host.shotList.querySelector('.shot.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     const vids = (p.assets || []).filter(a => a.kind === 'workflow-result').length;
     cutCount.textContent = vids ? String(vids) : '';
-    const total = p.shots.reduce((t, x) => t + x.duration, 0);
-    sub.textContent = step === 'cut' ? `Cut · ${p.shots.length} shot${p.shots.length === 1 ? '' : 's'} · ${total.toFixed(1)} s` : `${STEP_LABEL[step]} · Shot ${pad(i + 1)} · ${s.title}`;
+    sub.textContent = step === 'cut' ? `Cut · ${parts.totals.textContent || 'No playable clips'}` : `${STEP_LABEL[step]} · Shot ${pad(i + 1)} · ${s.title}`;
+    sub.title = sub.textContent;
     stepPill.replaceChildren(STEP_LABEL[step], ' · ', `Shot ${pad(i + 1)}`, icon('down'));
     swNum.textContent = pad(i + 1); swTitle.textContent = s.title;
     (prev as HTMLButtonElement).disabled = i <= 0; (next as HTMLButtonElement).disabled = i >= p.shots.length - 1;
     const key = `${s.id}|${p.revision}`;
-    if (swThumb.dataset.key !== key) { swThumb.dataset.key = key; requestAnimationFrame(() => { try { swThumb.getContext('2d')!.drawImage(host.scene.thumbnail(s, 96, 54), 0, 0); } catch {} }); }
+    if (swThumb.dataset.key !== key) { swThumb.dataset.key = key; requestAnimationFrame(() => { if (!t.tier || !swThumb.isConnected || swThumb.dataset.key !== key) return; try { swThumb.getContext('2d')!.drawImage(host.scene.thumbnail(s, 96, 54), 0, 0); } catch {} }); }
     if (objSheet && host.selection.primary) placeObject(host.objectPane, host.selection.primary);
   }
   new MutationObserver(refresh).observe(host.shotList, { childList: true });
+  new MutationObserver(refresh).observe(parts.totals, { childList: true, characterData: true, subtree: true });
   // At most four labels on a phone (eight on a tablet): selection first, then characters, vehicles, props nearest the centre.
-  setInterval(() => {
-    if (document.hidden || step === 'cut' || !P()) return;
+  const capLabels = () => {
+    if (!t.tier || document.hidden || step === 'cut' || !P()) return;
     const vr = host.viewport.getBoundingClientRect(), cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
     const items = Array.from(host.labels.children as HTMLCollectionOf<HTMLElement>).filter(l => l.style.display !== 'none').map(l => { const r = l.getBoundingClientRect(), e = host.entity(l.dataset.id || null); return { id: l.dataset.id || '', kind: e?.kind || 'prop', size: -Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy), selected: host.selection.has(l.dataset.id || '') }; });
     const keep = new Set(pickLabels(items, body.classList.contains('m-compact') ? 4 : 8));
     for (const l of Array.from(host.labels.children as HTMLCollectionOf<HTMLElement>)) l.classList.toggle('m-cap', !keep.has(l.dataset.id || ''));
-  }, 250);
+  };
+  let labelTimer = 0;
   addEventListener('keydown', ev => { if (ev.key === 'Escape' && (objSheet || sceneSheet || addSheet || shotSheet) && !document.querySelector('dialog[open]')) { ev.stopImmediatePropagation(); (shotSheet?.sheet || addSheet || sceneSheet || objSheet)!.close(); } }, true);
 
-  installGestures(ext);
+  const gestures = installGestures(ext, () => !!t.tier);
   if (import.meta.env.DEV || /[?&]mcheck\b/.test(location.search)) (window as unknown as { __mobile: unknown }).__mobile = {
     tier: () => t.tier, sheets: () => openSheets(), select: (id: string) => host.selection.set([id], id), clearSelection: () => host.selection.clear(), camera: () => openCameraMode(ext),
     screenOf(id: string) { const canvas = host.viewport.querySelector('canvas.main')!, r = canvas.getBoundingClientRect(); for (let y = r.top + 100; y < r.bottom - 20; y += 6) for (let x = r.left + 20; x < r.right - 140; x += 6) { if (document.elementFromPoint(x, y) === canvas && host.scene.pick(x, y) === id) return { x, y }; } return null; },
   };
 
-  return {
-    active: () => true,
-    onStep(k) {
+  function onStep(k: Step) {
+      if (!t.tier) return;
       const from = step; step = k; body.dataset.mstep = k;
-      tabs.forEach(b => { const on = b.dataset.step === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
+      tabs.forEach(b => { const on = b.dataset.step === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
       host.stage.classList.toggle('m-frame', k === 'shoot');
       if (k !== from) { addSheet?.close(); sceneSheet?.close(); shotSheet?.sheet.close(); if (k === 'cut') objSheet?.close(); }
       if (k === 'build' && from === 'cut' && host.scene.view() === 'camera') host.setView('set');
       if (k === 'shoot') requestAnimationFrame(() => { applySeg(); host.wsBody.scrollTo({ top: 0 }); });
       if (k !== 'cut') setPicking(false);
       refresh();
-    },
-    placeObject,
-  };
+  }
+
+  // Arrow keys select the adjacent tab/radio, while Tab only visits the selected control.
+  const keyboardGroup = (bar: HTMLElement, buttons: HTMLButtonElement[]) => bar.addEventListener('keydown', ev => {
+    const current = buttons.indexOf(ev.target as HTMLButtonElement);
+    if (current < 0) return;
+    const index = groupIndex(ev.key, current, buttons.length);
+    if (index == null) return;
+    ev.preventDefault(); buttons[index].click(); buttons[index].focus();
+  });
+  keyboardGroup(tabbar, tabs); keyboardGroup(segBar, segBtns);
+
+  function mountCompact() {
+    if (!historyInstalled) { installSheetHistory(() => !!t.tier); historyInstalled = true; }
+    appbar.querySelector('.m-title')!.prepend(host.titleInput); appbar.querySelector('.m-appbar-row')!.insertBefore(host.undoBtn, pipSlot);
+    if (pip) pipSlot.append(pip);
+    modebar.prepend(host.modeSeg, host.snapBtn); strip.append(host.shotList);
+    transport.append(host.transport.playBtn, transportTrack, host.transport.timeOut);
+    shootBody.insertBefore(host.readiness, segBar); shootBody.append(host.shotPane); host.app.append(host.actionBar);
+    parts.board.parentElement!.prepend(parts.viewer);
+    if (exportBlock) parts.board.after(exportBlock);
+    if (playSeq) parts.toolbar.prepend(playSeq);
+    if (missing) parts.toolbar.after(missing);
+    if (previewVideo) previewVideo.controls = false;
+    if (playbackBar) playbackBar.hidden = false;
+    coachText?.replaceChildren(...mobileCoach);
+    seq.mobile({ rowTemplate: cutRow });
+    markDialogs(); onStep(host.step());
+    if (host.selection.primary) placeObject(host.objectPane, host.selection.primary);
+    if (!labelTimer) labelTimer = window.setInterval(capLabels, 250);
+  }
+  function mountDesktop() {
+    gestures.cancel();
+    clearInterval(labelTimer); labelTimer = 0;
+    // Keep task dialogs (and their draft fields) open. Only dismiss shell-owned panels, moving their
+    // shared controls home before their delayed removal; object selection is retained during this move.
+    const ownedObject = objSheet; objSheet = null;
+    homes.restore();
+    if (host.selection.primary) {
+      const slot = host.shotPane.querySelector(`[data-cast-slot="${host.selection.primary}"]`)
+        || host.shotPane.querySelector('[data-sec="cast"] .sec-body') || host.shotPane;
+      slot.append(host.objectPane);
+    } else host.objectPane.remove();
+    ownedObject?.close(); sceneSheet?.close(); addSheet?.close(); shotSheet?.sheet.close();
+    addCard.remove(); phoneCard.remove();
+    host.shotPane.querySelectorAll('.m-castgrid').forEach(el => el.remove());
+    document.querySelectorAll('.m-cap').forEach(el => el.classList.remove('m-cap'));
+    body.classList.remove('m-theatre', 'm-has-sel');
+    host.stage.classList.remove('m-frame'); delete body.dataset.mstep;
+    if (previewVideo) previewVideo.controls = desktopVideoControls;
+    if (playbackBar) playbackBar.hidden = true;
+    coachText?.replaceChildren(...desktopCoach);
+    seq.mobile({ rowTemplate: undefined });
+  }
+  // Initial construction above only creates/re-homes nodes. This establishes their actual owner before
+  // the editor boots, and subsequent media-query events preserve those same nodes and session objects.
+  if (t.tier) mountCompact(); else mountDesktop();
+  setClasses();
+  watchTier(q => matchMedia(q), next => {
+    const wasCompact = !!t.tier;
+    const focus = document.activeElement as HTMLElement | null;
+    t = next; setClasses();
+    if (!!t.tier !== wasCompact) { if (t.tier) mountCompact(); else mountDesktop(); }
+    else if (t.tier) { onStep(host.step()); markDialogs(); }
+    if (focus?.isConnected && focus.getClientRects().length) focus.focus({ preventScroll: true });
+  });
+  return { active: () => !!t.tier, onStep, placeObject };
 }

@@ -10,6 +10,29 @@ Tracking: https://linear.app/sbobyn/project/video-lab-e5d16e6a9ac6
 
 Steven owns `~/releases` as his personal download/install area, separate from `~/dev` and agent worktrees. Do not create, install, copy, move, modify or update anything there, including documentation, manifests, symlinks, launchers, build output or automatic sync. Installed versions change only when Steven explicitly chooses an update; an exact-version release proposal is not installation authorization. Continue development and review sessions outside that directory. This restriction remains in force until Steven explicitly authorizes a specific change.
 
+## Experience review — 2026-12-15
+
+Source base `db79fbf269453550080d91b3b7c1cf4d9dc9632b`, branch
+`fix/ste-3088-cohesive-workspace`; the review patch changes frontend behavior and
+documentation, not project schemas or provider services. See the
+[feature-purpose review, changes and verification limits](design/experience-review.md)
+and [proposed execution/reproducibility/sharing contracts](workflow-architecture.md).
+The existing semantic visual tokens remain the production design foundation.
+
+Responsive placement now restores the same controls rather than reloading the app;
+`director-mobile-core.ts` owns node homes/tier observation. `director-layout-core.ts`
+owns effective panel geometry, pointer cleanup and cancellation of stale thumbnail
+tasks. `director-preferences.ts` guards optional workspace preferences (not project
+storage). `director-home-cycle.ts` stops showcase scheduling when held/hidden.
+The compact Cut summary reuses the sequence's actual playable/trimmed totals.
+First-run guidance names the provider-off capture/cut path and remains scrollable.
+
+Hardware-backed browser checks used isolated disposable data and no credentials.
+This review's explicit Mac-browser exception does not replace the standing remote-only
+policy. Paid-provider, physical touch/hardware, exhaustive performance and human
+acceptance remain open. Live Linear reconciliation was blocked by unavailable tracker
+credentials; linked issues are existing records, not newly verified states.
+
 ## Cleanup disposition
 
 Branding and single-repository publishing are integrated. Publishing preserves Git history and requires an explicit invocation; cleanup does not deploy Pages or regenerate films.
@@ -31,7 +54,7 @@ Deferred branch work: quality/Finish (five commits, tip 10a7ec4), brand restrict
 
 ## PR and feature boundaries
 
-Draft PR #1 (30b5ec8) remains unmerged. Its server resume/status/review-media endpoints were ported to main with the two recovery fixes (later-completed saved job after an uncertain receipt; verified local preview retry) on top of the queued acceptance from PR #4; PR #1's Director UI (resume/reopen panel and styles) is not on main. STE-3092 tracks qualification. Do not describe the complete post-Cloud review/accept journey as qualified.
+Draft PR #1 (30b5ec8) remains unmerged. Its server resume/status/review-media endpoints were ported to main with the two recovery fixes (later-completed saved job after an uncertain receipt; verified local preview retry) on top of the queued acceptance from PR #4. PR #7 subsequently integrated a safe saved-edit/reopen UI; PR #1 itself and its unique tests remain held. STE-3092 tracks real UI/provider/human qualification. Do not describe the complete post-Cloud review/accept journey as qualified.
 
 Archived three-vcam PR #6 has the same head and is superseded by #1. The predecessor is closed; its repository remains archived.
 

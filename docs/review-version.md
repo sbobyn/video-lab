@@ -1,5 +1,14 @@
 # Review versions
 
+## Experience review candidate — 2026-12-15
+
+Source base `db79fbf269453550080d91b3b7c1cf4d9dc9632b`, topic
+`fix/ste-3088-cohesive-workspace`; Git identifies this candidate, not a new installed
+package. See the [experience review](design/experience-review.md#results--2026-12-15)
+for actual browser/codec results, focused checks and remaining limits, and the
+[architecture proposal](workflow-architecture.md). No installed release was changed;
+the frozen archives below retain their original contents and dated qualifications.
+
 ## Current main amendments — 2026-11-09
 
 The package label remains `0.1.0-review.20261106.2`; the Git commit identifies these
