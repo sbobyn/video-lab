@@ -1,6 +1,7 @@
 import { loadBlockoutModels } from './director-models';
 // Home / launch page: what video-lab does, how it works in three steps, starters, and your projects.
 import './director-home.css';
+import { homeCycle } from './director-home-cycle';
 import './director-home-mobile.css'; // [mobile]
 import { TEMPLATES, makeEntity, makeShot } from '../shared/director.mjs';
 import type { DirectorProject, Shot } from '../shared/director.mjs';
@@ -186,7 +187,7 @@ function steps() {
   return h('ol', { class: 'home-steps', 'aria-label': 'How it works' },
     step(1, ICONS.block, 'Build', 'Place people, cars and sets.'),
     step(2, ICONS.direct, 'Shoot', 'Frame each shot, move the camera.'),
-    step(3, ICONS.generate, 'Generate', 'Comfy turns your blockout into video.'));
+    step(3, ICONS.generate, 'Cut', 'Choose takes, trim and export your film.'));
 }
 
 // Quiet one-line readiness. Opens to the full check list; open by default only when something is required.
@@ -231,7 +232,7 @@ function heroCycle(slot: HTMLElement) {
   const stage = h('div', { class: 'home-hero-stage' });
   const label = h('span', { class: 'home-hero-label', 'aria-live': 'polite' });
   const dots = HERO_REEL.map((r, i) => h('button', { class: 'home-hero-dot', type: 'button', 'aria-label': `Show ${r.label}`, onclick: () => { show(i); restart(); } }, h('i')));
-  let i = -1, seam: (HTMLElement & { dispose(): void }) | null = null, hold = 0, timer = 0, t0 = 0;
+  let i = -1, seam: (HTMLElement & { dispose(): void }) | null = null, hold = 0;
   // Warm the next pair's posters so the switch never shows an empty frame.
   const warm = (k: number) => { for (const p of heroFiles(HERO_REEL[k]!.id).posters) { const im = new Image(); im.src = guideUrl(p); } };
   function show(k: number) {
@@ -247,18 +248,30 @@ function heroCycle(slot: HTMLElement) {
     dots.forEach((d, j) => { d.classList.toggle('on', j === k); d.setAttribute('aria-current', j === k ? 'true' : 'false'); });
     warm(heroNext(k, HERO_REEL.length, false, false));
   }
-  const tick = () => {
-    timer = 0;
-    if (!slot.isConnected) return;
-    if (!hold && !document.hidden && performance.now() - t0 >= HERO_SHOT_MS - 40) { show(heroNext(i, HERO_REEL.length, false, reduced)); t0 = performance.now(); }
-    timer = window.setTimeout(tick, Math.max(120, HERO_SHOT_MS - (performance.now() - t0)));
+  const cycle = homeCycle({
+    period: HERO_SHOT_MS,
+    advance: () => { if (!slot.isConnected) { cycle.dispose(); return; } show(heroNext(i, HERO_REEL.length, false, reduced)); },
+    schedule: (fn, ms) => window.setTimeout(fn, ms), cancel: id => window.clearTimeout(id),
+  });
+  const restart = () => { if (!reduced) cycle.restart(); };
+  const pause = (on: boolean, why: number) => {
+    hold = on ? hold | why : hold & ~why;
+    slot.classList.toggle('is-held', !!hold); cycle.pause(reduced || !!hold);
   };
-  const restart = () => { t0 = performance.now(); if (!reduced && !timer) timer = window.setTimeout(tick, HERO_SHOT_MS); };
-  const pause = (on: boolean, why: number) => { hold = on ? hold | why : hold & ~why; slot.classList.toggle('is-held', !!hold); if (!hold) restart(); };
+  const visible = () => cycle.hidden(document.hidden);
+  document.addEventListener('visibilitychange', visible);
+  const detached = new MutationObserver(() => {
+    if (slot.isConnected) return;
+    cycle.dispose(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('pointerup', pointerUp); window.removeEventListener('pointercancel', pointerUp); detached.disconnect();
+  });
+  detached.observe(document.body, { childList: true, subtree: true });
+  cycle.pause(reduced); visible();
   stage.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse') pause(true, 1); });
   stage.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') pause(false, 1); });
   stage.addEventListener('pointerdown', () => pause(true, 2));
-  window.addEventListener('pointerup', () => { if (hold & 2) pause(false, 2); });
+  const pointerUp = () => { if (hold & 2) pause(false, 2); };
+  window.addEventListener('pointerup', pointerUp);
+  window.addEventListener('pointercancel', pointerUp);
   slot.addEventListener('focusin', () => pause(true, 4));
   slot.addEventListener('focusout', ev => { if (!slot.contains(ev.relatedTarget as Node)) pause(false, 4); });
   slot.replaceChildren(stage, h('p', { class: 'home-hero-cap' }, h('strong', {}, 'Blockout → AI result.'), ' Drag the seam.',

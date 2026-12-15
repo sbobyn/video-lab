@@ -87,7 +87,7 @@ body[data-mstep=build]:is(.m-compact, .m-medium) .viewport:not(.camview) .coach:
 :is(body.m-compact, body.m-medium) .coach .coach-more { display: none; }
 :is(body.m-compact, body.m-medium) .coach .btn { height: 36px; border-radius: 999px; position: relative; }
 :is(body.m-compact, body.m-medium) .coach .btn::before { content: ''; position: absolute; inset: -4px 0; }
-:is(body.m-compact, body.m-medium) .first-run { position: absolute; left: 8px; right: 8px; bottom: 8px; top: auto; z-index: 4; max-height: 60%; overflow: auto; }
+:is(body.m-compact, body.m-medium) .first-run { position: absolute; inset: 8px; z-index: 4; max-height: none; overflow: hidden; padding: 8px; }
 :is(body.m-compact, body.m-medium) .first-run .fr-card { max-width: none; margin: 0; border-radius: var(--r-xl, 22px); }
 :is(body.m-compact, body.m-medium) .cam-frame .mon-label { font-size: 12px; }
 

@@ -1,3 +1,4 @@
+import { preferences as localStorage, stringList, booleanRecord } from './director-preferences';
 import { openReport } from './director-report'; // first: its error buffer starts at boot
 import { projectMesh } from '../shared/blockout-models.mjs';
 import { importModels, importSummary, importedSection, isModelDrop, MODEL_ACCEPT } from './director-import';
@@ -50,6 +51,7 @@ import { keyMarks, keyStatus, momentKeyActions, momentTags, frameText, snapFrame
 import { frameTime } from '../shared/keyframes.mjs';
 import type { KeyframePlan } from '../shared/keyframes.mjs';
 import type { ShotPips } from './director-desktop-core';
+import { PANEL_SIZE, savedSize, panelSizes, shotStripSize, pointerDrag, frameTasks } from './director-layout-core';
 import { VIDEO_PRICES } from '../shared/tiers.mjs';
 import { cameraSourceOf, cameraMotionWarning, CAMERA_SOURCE_LABELS } from '../shared/camera-source.mjs';
 import { blockoutFidelity, fidelityAdvice, defaultForShot } from '../shared/blockout-fidelity.mjs';
@@ -208,20 +210,25 @@ const rail = h('aside', { class: 'rail' },
     h('div', { class: 'rail-head' }, h('span', { class: 'eyebrow' }, 'Scene'), filterInput, h('button', { class: 'btn ghost sm add-obj', type: 'button', title: 'Add an object (Shift+A)', 'aria-haspopup': 'true', onclick: (ev: MouseEvent) => { addMenu.hidden = !addMenu.hidden; if (!addMenu.hidden && ev.detail === 0) addMenu.querySelector<HTMLButtonElement>('button')?.focus(); } }, '+ Add ▾')),
     addMenu, outline));
 {
-  const saved = Number(localStorage.getItem('previs.shotsH'));
-  if (saved) rail.style.setProperty('--shots-h', `${saved}px`);
-  const shotsHeight = () => shotsSection.getBoundingClientRect().height || saved || 200;
-  const setShots = (px: number) => { const r = rail.getBoundingClientRect(); const v = Math.round(Math.max(90, Math.min(r.height - 160, px))); rail.style.setProperty('--shots-h', `${v}px`); localStorage.setItem('previs.shotsH', String(v)); separatorValue(railSplit, v, 90, r.height - 160); };
-  separatorValue(railSplit, saved || 200, 90, 2000);
-  railSplit.onfocus = () => separatorValue(railSplit, shotsHeight(), 90, rail.getBoundingClientRect().height - 160);
-  railSplit.onkeydown = ev => { if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return; ev.preventDefault(); setShots(shotsHeight() + (ev.key === 'ArrowDown' ? 16 : -16)); };
-  railSplit.onpointerdown = ev => {
-    ev.preventDefault(); railSplit.setPointerCapture(ev.pointerId); railSplit.classList.add('active');
-    const move = (e: PointerEvent) => setShots(e.clientY - rail.getBoundingClientRect().top - 40);
-    const end = () => { railSplit.classList.remove('active'); railSplit.removeEventListener('pointermove', move); railSplit.removeEventListener('pointerup', end); };
-    railSplit.addEventListener('pointermove', move); railSplit.addEventListener('pointerup', end);
+  let desired = savedSize(localStorage.getItem('previs.shotsH'));
+  const fit = () => {
+    const height = rail.getBoundingClientRect().height;
+    if (!height || getComputedStyle(rail).display === 'none') return; // mobile re-homes the shot list
+    const size = shotStripSize(height, desired, window.innerHeight);
+    rail.style.setProperty('--shots-h', `${size.value}px`);
+    separatorValue(railSplit, size.value, size.min, size.max);
   };
-  railSplit.ondblclick = () => { rail.style.removeProperty('--shots-h'); localStorage.removeItem('previs.shotsH'); };
+  const persist = () => { if (desired !== null) localStorage.setItem('previs.shotsH', String(desired)); };
+  const setShots = (px: number) => { desired = shotStripSize(rail.getBoundingClientRect().height, px, window.innerHeight).value; fit(); };
+  railSplit.onfocus = fit;
+  railSplit.onkeydown = ev => { if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return; ev.preventDefault(); setShots(shotsSection.getBoundingClientRect().height + (ev.key === 'ArrowDown' ? 16 : -16)); persist(); };
+  railSplit.onpointerdown = ev => {
+    if (ev.button !== 0 || railSplit.classList.contains('active')) return;
+    ev.preventDefault(); railSplit.classList.add('active');
+    pointerDrag(railSplit, ev, e => setShots(e.clientY - rail.getBoundingClientRect().top - 40), () => { railSplit.classList.remove('active'); persist(); });
+  };
+  railSplit.ondblclick = () => { desired = null; localStorage.removeItem('previs.shotsH'); fit(); };
+  new ResizeObserver(fit).observe(rail);
 }
 
 // The canvas is the only picture of the blockout, so it carries a text alternative: the objects around the shot camera and the camera itself.
@@ -373,26 +380,40 @@ function showJourney() {
 }
 
 // Draggable panel edges. Widths persist; double-click resets; arrows nudge when focused.
-const PANEL = { rail: { key: 'previs.railW', min: 168, max: 440, edge: 'right' as const }, side: { key: 'previs.sideW', min: 260, max: 620, edge: 'left' as const } };
-function setPanelWidth(which: keyof typeof PANEL, width: number | null) {
-  const cfg = PANEL[which], prop = which === 'rail' ? '--rail-w' : '--side-w';
-  if (width === null) { wsBody.style.removeProperty(prop); localStorage.removeItem(cfg.key); return; }
-  const other = which === 'rail' ? side.getBoundingClientRect().width : rail.getBoundingClientRect().width;
-  const room = wsBody.getBoundingClientRect().width - other - 320; // keep the viewport usable
-  const w = Math.round(Math.max(cfg.min, Math.min(cfg.max, room, width)));
-  wsBody.style.setProperty(prop, `${w}px`); localStorage.setItem(cfg.key, String(w));
-  const handle = (which === 'rail' ? rail : side).querySelector<HTMLElement>(':scope > .resizer');
-  if (handle) separatorValue(handle, w, cfg.min, cfg.max);
+const PANEL = { rail: { ...PANEL_SIZE.rail, key: 'previs.railW', edge: 'right' as const }, side: { ...PANEL_SIZE.side, key: 'previs.sideW', edge: 'left' as const } };
+const desiredPanelWidth = { rail: savedSize(localStorage.getItem(PANEL.rail.key)), side: savedSize(localStorage.getItem(PANEL.side.key)) };
+function panelGeometry() {
+  return panelSizes(wsBody.getBoundingClientRect().width, window.innerWidth, desiredPanelWidth, { rail: wsBody.classList.contains('rail-collapsed'), side: wsBody.classList.contains('side-collapsed') });
+}
+function fitPanels() {
+  if (!wsBody.getBoundingClientRect().width || getComputedStyle(wsBody).display !== 'grid' || getComputedStyle(rail).display === 'none') return;
+  const sizes = panelGeometry();
+  for (const which of ['rail', 'side'] as const) {
+    wsBody.style.setProperty(which === 'rail' ? '--rail-w' : '--side-w', `${sizes[which].value}px`);
+    const handle = (which === 'rail' ? rail : side).querySelector<HTMLElement>(':scope > .resizer');
+    if (handle) separatorValue(handle, sizes[which].value, sizes[which].min, sizes[which].max);
+  }
+}
+function setPanelWidth(which: keyof typeof PANEL, width: number | null, persist = true) {
+  const cfg = PANEL[which], size = panelGeometry()[which];
+  desiredPanelWidth[which] = width === null ? null : Math.round(Math.max(size.min, Math.min(size.max, width)));
+  fitPanels();
+  if (persist) {
+    const value = desiredPanelWidth[which];
+    if (value === null) localStorage.removeItem(cfg.key); else localStorage.setItem(cfg.key, String(value));
+  }
 }
 for (const which of ['rail', 'side'] as const) {
   const panel = which === 'rail' ? rail : side, cfg = PANEL[which];
   const handle = h('div', { class: `resizer ${cfg.edge}`, role: 'separator', 'aria-orientation': 'vertical', 'aria-label': which === 'rail' ? 'Resize shots and scene panel' : 'Resize direction panel', tabindex: 0, title: 'Drag to resize · arrow keys · double-click to reset' });
-  handle.onfocus = () => separatorValue(handle, panel.getBoundingClientRect().width, cfg.min, cfg.max);
+  handle.onfocus = fitPanels;
   handle.onpointerdown = ev => {
-    ev.preventDefault(); handle.setPointerCapture(ev.pointerId); handle.classList.add('active'); wsBody.classList.add('resizing');
-    const move = (e: PointerEvent) => { const r = panel.getBoundingClientRect(); setPanelWidth(which, cfg.edge === 'right' ? e.clientX - r.left : r.right - e.clientX); };
-    const end = () => { handle.classList.remove('active'); wsBody.classList.remove('resizing'); handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', end); };
-    handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', end);
+    if (ev.button !== 0 || handle.classList.contains('active')) return;
+    ev.preventDefault(); handle.classList.add('active'); wsBody.classList.add('resizing');
+    pointerDrag(handle, ev, e => { const r = panel.getBoundingClientRect(); setPanelWidth(which, cfg.edge === 'right' ? e.clientX - r.left : r.right - e.clientX, false); }, () => {
+      handle.classList.remove('active'); wsBody.classList.remove('resizing');
+      const value = desiredPanelWidth[which]; if (value !== null) localStorage.setItem(cfg.key, String(value));
+    });
   };
   handle.ondblclick = () => setPanelWidth(which, null);
   handle.onkeydown = ev => {
@@ -402,10 +423,8 @@ for (const which of ['rail', 'side'] as const) {
     setPanelWidth(which, panel.getBoundingClientRect().width + (grow ? 16 : -16));
   };
   panel.append(handle);
-  const saved = Number(localStorage.getItem(cfg.key));
-  if (saved) wsBody.style.setProperty(which === 'rail' ? '--rail-w' : '--side-w', `${saved}px`);
-  separatorValue(handle, saved || (which === 'rail' ? 264 : 400), cfg.min, cfg.max);
 }
+new ResizeObserver(fitPanels).observe(wsBody);
 
 // Collapsible panels with toolbar toggles (Cmd/Ctrl+B left, Alt+Cmd/Ctrl+B right).
 const isMac = /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -429,6 +448,7 @@ function setCollapsed(which: 'rail' | 'side', on: boolean) {
   collapsed[which] = on;
   localStorage.setItem(which === 'rail' ? 'previs.railCollapsed' : 'previs.sideCollapsed', on ? '1' : '0');
   wsBody.classList.toggle(`${which}-collapsed`, on);
+  fitPanels();
   (which === 'rail' ? rail : side).toggleAttribute('inert', on);
   const btn = which === 'rail' ? railToggle : sideToggle;
   btn.setAttribute('aria-pressed', String(!on)); btn.classList.toggle('off', on);
@@ -522,7 +542,9 @@ function renderShotPips() {
     const p = pipsFor(s); box.setAttribute('aria-label', p.label); box.replaceChildren(...pipEls(p));
   }
 }
+const shotFrames = frameTasks(callback => requestAnimationFrame(callback));
 function renderShots() {
+  const nextFrame = shotFrames.begin();
   shotList.replaceChildren(...project.shots.map((s, i) => {
     const pips = pipsFor(s), video = shotVideos(s.id)[0], still = midStill(s);
     // Filmstrip frame: the still nearest mid-shot, else the blockout frame at mid-shot.
@@ -534,13 +556,13 @@ function renderShots() {
         h('span', { class: 'num' }, String(i + 1).padStart(2, '0'), h('span', { class: 'shot-pips', role: 'img', 'aria-label': pips.label }, ...pipEls(pips))),
         h('span', { class: 'title' }, s.title),
         h('span', { class: 'sub' }, MOVES[s.camera.move])));
-    if (!still) requestAnimationFrame(() => { try { c.getContext('2d')!.drawImage(scene.thumbnail(s, 176, 99, signature(project, s)), 0, 0); } catch {} });
+    if (!still) nextFrame(() => c.isConnected, () => { try { c.getContext('2d')!.drawImage(scene.thumbnail(s, 176, 99, signature(project, s)), 0, 0); } catch {} });
     return b;
   }));
 }
 
-const openGroups = new Set<string>(JSON.parse(localStorage.getItem(`previs.open.${projectId}`) || '[]'));
-const hiddenObjs = new Set<string>(JSON.parse(localStorage.getItem(`previs.hidden.${projectId}`) || '[]'));
+const openGroups = new Set<string>(stringList(localStorage.getItem(`previs.open.${projectId}`)));
+const hiddenObjs = new Set<string>(stringList(localStorage.getItem(`previs.hidden.${projectId}`)));
 function applyHidden() { scene.setHidden(withDescendants(project.scene.entities, [...hiddenObjs].filter(id => entity(id)))); }
 function toggleHidden(id: string) { if (hiddenObjs.has(id)) hiddenObjs.delete(id); else hiddenObjs.add(id); localStorage.setItem(`previs.hidden.${projectId}`, JSON.stringify([...hiddenObjs])); applyHidden(); renderOutline(); }
 function toggleGroup(id: string) { if (openGroups.has(id)) openGroups.delete(id); else openGroups.add(id); localStorage.setItem(`previs.open.${projectId}`, JSON.stringify([...openGroups])); renderOutline(); }
@@ -922,7 +944,7 @@ function modelBlock(s: Shot) {
         h('span', { class: 'vm-n' }, objectLooks(project, r.entity.id).length ? 'Over limit' : 'No image'), h('span', { class: 'vm-ph' }), h('span', { class: 'vm-name' }, r.entity.name)))) : null);
 }
 // ---------- Shot panel sections (Story → Cast → Camera → Video → More), collapsible, state remembered ----------
-const secState: Record<string, boolean> = JSON.parse(localStorage.getItem('previs.sections') || '{}');
+const secState: Record<string, boolean> = booleanRecord(localStorage.getItem('previs.sections'));
 const secOpen = (key: string) => secState[key] ?? key !== 'more';
 function setSection(key: string, open: boolean) {
   secState[key] = open; localStorage.setItem('previs.sections', JSON.stringify(secState));
@@ -985,9 +1007,9 @@ function renderSteps() {
   const tip = step === 'shoot' ? [st.parts[0], s.title, ...st.parts.slice(1)].join(' · ') : text; // the title is off the strip, not the tooltip
   if (topStatus.title !== tip) { topStatus.title = tip; topStatus.replaceChildren(h('span', { class: 'ts-long' }, text), h('span', { class: 'ts-short', 'aria-hidden': 'true' }, st.short)); }
   const def = genCache ? shotModel(s) : null, slots = keyFrameSlots(def as any, VIDEO_PRICES), frames = s.references.filter(r => r.role === 'frame');
-  const a = stepAction(step, { castNeed, keyFrames: slots.length ? (slots.includes('end') ? 'start+end' : 'start') : false, hasStart: frames.some(r => r.note === 'key frame start' || !r.note), hasEnd: frames.some(r => r.note === 'key frame end'), ...exportState });
+  const a = stepAction(step, { castNeed, objectCount: project.scene.entities.length, keyFrames: slots.length ? (slots.includes('end') ? 'start+end' : 'start') : false, hasStart: frames.some(r => r.note === 'key frame start' || !r.note), hasEnd: frames.some(r => r.note === 'key frame end'), ...exportState });
   topGo.textContent = a.label; topGo.title = a.title; topGo.disabled = a.disabled; topGo.dataset.kind = a.kind;
-  topGo.onclick = () => a.kind === 'looks' ? openLooks() : a.kind === 'still' ? openStill(a.at || 'start') : a.kind === 'video' ? openRender() : sequence.exportFilm();
+  topGo.onclick = () => a.kind === 'add' ? (collapsed.rail && setCollapsed('rail', false), addMenu.hidden = false, addMenu.querySelector<HTMLButtonElement>('button')?.focus()) : a.kind === 'looks' ? openLooks() : a.kind === 'still' ? openStill(a.at || 'start') : a.kind === 'video' ? openRender() : sequence.exportFilm();
 }
 let exportState = { exportOk: false, exportReason: '', exportBusy: false };
 /** Open the storyboard composer for a still at the start or end of the shot (the top bar's Generate still). */
@@ -2306,8 +2328,8 @@ function renderFirstRun() {
     h('h2', {}, 'From an empty stage to a shot in three steps'),
     h('ol', {},
       stepEl(1, !!objs.length, 'Describe your scene to Claude, or add objects', 'Claude builds it here live. Or place characters, vehicles and props yourself.', h('div', { class: 'fr-actions' }, h('button', { class: 'btn sm primary', type: 'button', onclick: () => claudeDialog() }, '✳ Direct with Claude'), h('button', { class: 'btn sm', type: 'button', onclick: () => { const r = viewport.getBoundingClientRect(); openAddPopup(r.left + r.width / 2 - 90, r.top + 80); } }, '+ Add object'))),
-      stepEl(2, hasImages, 'Give your cast an image', 'Open a cast member in the Cast panel and generate or drop an image.', null),
-      stepEl(3, hasVideo, 'Frame a shot and generate video', 'Switch to Shoot, frame or fly the camera, then press Generate video in the bar at the bottom of the right panel.', null))));
+      stepEl(2, hasImages, 'Design your cast', 'Open a cast member in the Cast panel to add an image. Images are optional for a blockout; generation needs provider setup and approval.', null),
+      stepEl(3, hasVideo, 'Shoot, then cut your film', 'Frame the camera in Shoot and use Make blockout. In Cut, choose takes, trim and export a silent film. Generating a variation is optional.', null))));
 }
 // First-run tour: four coach marks (block, cast, shoot, generate) on a new project, once per browser.
 const tourEl = h('div', { class: 'tour', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'tour-title', hidden: true });

@@ -16,10 +16,11 @@ const docked = () => document.body.classList.contains('m-medium');
 // director.ts rewrites the URL with replaceState; keep the newest URL so popping never brings back an older ?view=/&shot=.
 let popping = false, ignorePops = 0, pushed = false, latest = location.href;
 const replace = history.replaceState.bind(history);
-/** Called once by the mobile layer (never on desktop). */
-export function installSheetHistory() {
+/** Installed once on first compact entry; desktop Back remains native when no mobile sheet is open. */
+export function installSheetHistory(active = () => true) {
   history.replaceState = (data: unknown, unused: string, url?: string | URL | null) => { replace(data, unused, url); latest = location.href; };
   addEventListener('popstate', () => {
+    if (!active() && !stack.length) { if (ignorePops) ignorePops--; pushed = false; latest = location.href; return; }
     if (location.href !== latest) replace(history.state, '', latest);
     if (ignorePops) { ignorePops--; return; }
     pushed = false;

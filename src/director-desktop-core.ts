@@ -10,15 +10,18 @@ export const STEP_LABEL: Record<Step, string> = { build: 'Build', shoot: 'Shoot'
 export type StepFacts = {
   /** Cast members in the current shot without an image. */
   castNeed: number;
+  /** Scene objects, when known; an empty stage needs an object before cast images. */
+  objectCount?: number;
   /** The selected shot's video model animates key frames (respects the preset's keyFrames flag); `end` when it also takes an end frame. */
   keyFrames: false | 'start' | 'start+end';
   hasStart: boolean; hasEnd: boolean;
   /** The Cut view's export state. */
   exportOk: boolean; exportReason: string; exportBusy: boolean;
 };
-export type StepAction = { kind: 'looks' | 'still' | 'video' | 'export'; label: string; title: string; disabled: boolean; at?: 'start' | 'end' };
+export type StepAction = { kind: 'add' | 'looks' | 'still' | 'video' | 'export'; label: string; title: string; disabled: boolean; at?: 'start' | 'end' };
 /** Build: Cast images · Shoot: Generate still (a key-frame model still missing its stills) or Generate video · Cut: Export film. */
 export function stepAction(step: Step, f: StepFacts): StepAction {
+  if (step === 'build' && f.objectCount === 0) return { kind: 'add', label: 'Add object', disabled: false, title: 'Start your scene with a character, prop or set piece; no provider needed' };
   if (step === 'build') return { kind: 'looks', label: 'Cast images', disabled: false, title: f.castNeed ? `${f.castNeed} cast member${f.castNeed === 1 ? '' : 's'} in this shot need${f.castNeed === 1 ? 's' : ''} an image` : 'Every cast member’s image and the project style in one board' };
   if (step === 'cut') return { kind: 'export', label: f.exportBusy ? 'Exporting…' : 'Export film', disabled: !f.exportOk || f.exportBusy, title: f.exportOk ? 'Export the cut as one film (1280×720, 24 fps)' : f.exportReason || 'Nothing in the cut yet' };
   if (f.keyFrames && !f.hasStart) return { kind: 'still', at: 'start', label: 'Generate still', disabled: false, title: 'This video model animates from a start still: make one first (a few cents)' };
