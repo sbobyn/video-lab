@@ -79,3 +79,16 @@ test('superseded and detached thumbnail tasks never call the renderer', () => {
   const current = frames.begin(); current(() => false, () => rendered.push('detached')); current(() => true, () => rendered.push('current'));
   queued.forEach(fn => fn()); assert.deepEqual(rendered, ['current']);
 });
+
+test('filmstrip yields after each live preview, including when visibility arrives out of order', () => {
+  const queue = [], drawn = [], frames = frameTasks(fn => queue.push(fn));
+  const old = frames.begin(), draw = (schedule, id) => schedule(() => true, () => drawn.push(id));
+  draw(old, 'first'); draw(old, 'second'); draw(old, 'third');
+  assert.equal(queue.length, 1);
+  queue.shift()(); assert.deepEqual(drawn, ['first']);
+  queue.shift()(); assert.deepEqual(drawn, ['first', 'second']);
+  const next = frames.begin();
+  draw(old, 'late'); draw(next, 'new');
+  queue.shift()(); assert.deepEqual(drawn, ['first', 'second', 'new']);
+  assert.equal(queue.length, 0, 'no idle wakeups');
+});

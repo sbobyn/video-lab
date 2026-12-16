@@ -49,8 +49,30 @@ export function pointerDrag(handle: HTMLElement, start: PointerEvent, move: (eve
   handle.setPointerCapture(start.pointerId);
 }
 
-/** Superseded filmstrip updates must not render detached canvases on the next frame. */
+/** One uncached preview can cost a frame. Drain at most one live task per frame,
+ * abandoning an obsolete strip even if its visibility callback arrives late. */
 export function frameTasks(schedule: (callback: () => void) => unknown) {
-  let generation = 0;
-  return { begin() { const current = ++generation; return (connected: () => boolean, run: () => void) => schedule(() => { if (current === generation && connected()) run(); }); } };
+  let generation = 0, pending = false;
+  const queue: { connected: () => boolean; run: () => void }[] = [];
+  function wake() {
+    if (pending || !queue.length) return;
+    pending = true;
+    schedule(() => {
+      pending = false;
+      while (queue.length) {
+        const next = queue.shift()!;
+        if (!next.connected()) continue;
+        try { next.run(); } finally { wake(); }
+        break;
+      }
+    });
+  }
+  return { begin() {
+    const current = ++generation;
+    queue.length = 0;
+    return (connected: () => boolean, run: () => void) => {
+      if (current !== generation) return;
+      queue.push({ connected, run }); wake();
+    };
+  } };
 }

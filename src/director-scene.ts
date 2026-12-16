@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pickLabels } from './director-mobile-core';
 import { buildBlockoutModel, loadBlockoutModels, modelReady, poseModel } from './director-models';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -39,6 +40,7 @@ export const isOutdoor = (entities: Pick<Entity, 'shape'>[]) => entities.some(e 
 function disposeShape(group: THREE.Object3D) {
   group.traverse(o => {
     const mesh = o as THREE.Mesh;
+    if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
     mesh.geometry?.dispose();
     const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
     materials.forEach(m => m.dispose());
@@ -188,7 +190,10 @@ export function createStage() {
   const lane = new THREE.Mesh(new THREE.PlaneGeometry(9, 8000), new THREE.MeshStandardMaterial({ color: 0x17181b, roughness: 0.6, depthTest: false, depthWrite: false }));
   lane.renderOrder = -9; road.add(lane);
   const dashMat = new THREE.MeshBasicMaterial({ color: 0xbfb27a, depthTest: false, depthWrite: false });
-  for (let z = -1500; z < 1500; z += 6) { const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.15, 2.5), dashMat); dash.position.set(0, z, 0); dash.renderOrder = -8; road.add(dash); }
+  const dashes = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.15, 2.5), dashMat, 500);
+  const offset = new THREE.Matrix4();
+  for (let i = 0; i < dashes.count; i++) dashes.setMatrixAt(i, offset.makeTranslation(0, -1500 + 6 * i, 0));
+  dashes.renderOrder = -8; road.add(dashes);
   road.rotation.x = -Math.PI / 2; road.children.forEach(c => (c as THREE.Mesh).receiveShadow = true); scene.add(road);
   // Opaque (pre-blended) grid so it stays in the ordered pass instead of the transparent one.
   const grid = new THREE.GridHelper(80, 80, 0x3d434d, 0x30353d);
@@ -343,13 +348,14 @@ export function renderStill(project: Pick<DirectorProject, 'scene'>, shot: Shot,
   cam.position.set(...pose.p);
   cam.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(cam.position, new THREE.Vector3(...pose.look), new THREE.Vector3(0, 1, 0)));
   cam.setFocalLength(pose.mm); cam.updateProjectionMatrix();
-  stillRenderer.setPixelRatio(1); stillRenderer.setSize(width, height, false);
+  if (stillRenderer.domElement.width !== width || stillRenderer.domElement.height !== height) stillRenderer.setSize(width, height, false);
   const depth = fitDepthRange(cam, placed, outdoor);
-  stillRenderer.render(stage.scene, cam);
-  depth();
-  const url = stillRenderer.domElement.toDataURL(type, 0.86);
-  stage.scene.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); const mat = m.material as THREE.Material | THREE.Material[] | undefined; (Array.isArray(mat) ? mat : mat ? [mat] : []).forEach(x => x.dispose()); });
-  return url;
+  try {
+    stillRenderer.render(stage.scene, cam);
+    return stillRenderer.domElement.toDataURL(type, 0.86);
+  } finally {
+    depth(); stage.sun.shadow.dispose(); disposeShape(stage.scene);
+  }
 }
 
 export type ScenePose = { p: Vec3; look: Vec3; mm: number };
@@ -388,8 +394,16 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   const captureCanvas = document.createElement('canvas');
-  const capturer = new THREE.WebGLRenderer({ canvas: captureCanvas, antialias: true, preserveDrawingBuffer: true });
-  capturer.shadowMap.enabled = true; capturer.shadowMap.type = THREE.PCFShadowMap; capturer.outputColorSpace = THREE.SRGBColorSpace;
+  // A collapsed shot rail, a project with stills, or Cut alone needs no second WebGL context.
+  let offscreen: THREE.WebGLRenderer | undefined;
+  function captureTarget(width: number, height: number) {
+    if (!offscreen) {
+      offscreen = new THREE.WebGLRenderer({ canvas: captureCanvas, antialias: true, preserveDrawingBuffer: true });
+      offscreen.shadowMap.enabled = true; offscreen.shadowMap.type = THREE.PCFShadowMap; offscreen.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    if (captureCanvas.width !== width || captureCanvas.height !== height) offscreen.setSize(width, height, false);
+    return offscreen;
+  }
   const overlay = canvas.parentElement!;
 
   const { scene, ground, road, grid, hemi, sun, guideGrid } = createStage();
@@ -481,15 +495,19 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
 
   const groups = new Map<string, Item>();
   const trails = new Map<string, THREE.Line>();
-  let entities: Entity[] = [], shot: Shot | null = null, keys: CameraKey[] = [], playhead = 0, view: 'set' | 'camera' = 'set', dirty = true, env = 'stage';
+  let entities: Entity[] = [], shot: Shot | null = null, keys: CameraKey[] = [], playhead = 0, view: 'set' | 'camera' = 'set', env = 'stage';
   let selectedIds: string[] = [], primary: string | null = null;
   let hiddenIds = new Set<string>(); // client-only: hidden in the editor views, never in captures
   let live: ScenePose | null = null; // [operate] pose flown by the camera operator, overrides the shot camera while set.
   let aimOverride: { q: [number, number, number, number]; mm: number | null } | null = null; // [director-phone]
   let mode: ModalMode = 'translate', snapPref = false, ctrlHeld = false, step = 1;
-  let labelMode: LabelMode = 'auto', pointerHover: string | null = null;
-  // Drawing is on demand: controls (incl. damping), gizmo, edits, playhead, hover, view, live pose and resize mark the frame dirty.
-  const markDirty = () => { dirty = true; };
+  let labelMode: LabelMode = 'auto', pointerHover: string | null = null, labelLimit: number | null = null;
+  // A change during draw (e.g. orbit damping) schedules the next frame. Idle or
+  // hidden workspaces have no frame loop. ResizeObserver wakes a returning view.
+  let frameId: number | null = null, visible = false, frames = 0;
+  const paint = () => { frameId = null; if (visible && shot) { frames++; draw(); } };
+  const markDirty = () => { if (visible && shot && frameId === null) frameId = requestAnimationFrame(paint); };
+  canvas.addEventListener('webglcontextrestored', markDirty);
   controls.addEventListener('change', markDirty);
   gizmo.addEventListener('change', markDirty);
 
@@ -558,7 +576,7 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
     }
     for (const [id, item] of groups) if (!seen.has(id)) { if (gizmo.object === item.group) gizmo.detach(); scene.remove(item.group); item.label.remove(); dropGuideParts(item.group); disposeShape(item.group); groups.delete(id); }
     // Motion trails for animated objects.
-    for (const [id, line] of trails) if (!entities.some(e => e.id === id && e.path && e.path.length > 1)) { scene.remove(line); line.geometry.dispose(); trails.delete(id); }
+    for (const [id, line] of trails) if (!entities.some(e => e.id === id && e.path && e.path.length > 1)) { scene.remove(line); disposeShape(line); trails.delete(id); }
     for (const e of entities) {
       if (!e.path || e.path.length < 2) continue;
       let line = trails.get(e.id);
@@ -605,7 +623,6 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
       if (!entity.path?.length) { if (group.userData.rig) poseModel(group, entity, t, entity.pose, { neutral }); continue; }
       const a = entityAt(entity, t); group.position.set(...a.position); group.rotation.set(rad(a.pitch), rad(a.rotation), rad(a.roll), 'YXZ'); group.scale.set(...a.scale); poseModel(group, entity, t, a.pose, { neutral });
     }
-    markDirty();
   }
   /** Image and video models get each object's stand-in (docs/import.md): true only while a capture renders. */
   let standIns = false;
@@ -625,10 +642,12 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
     const shown = all ? [...hiddenIds].map(id => groups.get(id)?.group).filter(Boolean) as THREE.Group[] : [];
     for (const g of shown) g.visible = true;
     const restore = hideFlatGround({ ground, road, grid }, env.endsWith(':outdoor'));
-    r.render(scene, cam);
-    restore(); depth();
-    for (const g of shown) g.visible = false;
-    gizmoHelper.visible = v;
+    try { r.render(scene, cam); }
+    finally {
+      restore(); depth();
+      for (const g of shown) g.visible = false;
+      gizmoHelper.visible = v;
+    }
   }
 
   function size() { return renderer.getSize(new THREE.Vector2()); }
@@ -643,7 +662,7 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
   function applySize(w: number, h: number) {
     canvasW = Math.max(1, Math.round(w)); canvasH = Math.max(1, Math.round(h));
     renderer.setSize(canvasW, canvasH, false);
-    composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(canvasW, canvasH);
+    composer.setSize(canvasW, canvasH);
     canvas.style.width = `${canvasW}px`; canvas.style.height = `${canvasH}px`;
     persp.aspect = canvasW / canvasH; persp.updateProjectionMatrix(); updateOrtho();
   }
@@ -657,13 +676,18 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
   new ResizeObserver(markDirty).observe(monitorEl); // the monitor folds and animates its width on its own
   document.fonts?.ready.then(remeasure);
   function resize() {
+    clearTimeout(settleTimer);
+    const { width: vw, height: vh } = overlay.getBoundingClientRect();
+    visible = vw > 0 && vh > 0;
+    if (!visible) return;
     for (const it of groups.values()) it.lw = 0;
-    const r = overlay.getBoundingClientRect(), vw = Math.max(1, r.width), vh = Math.max(1, r.height);
-    const settle = () => { if (Math.round(vw) !== canvasW || Math.round(vh) !== canvasH) { applySize(vw, vh); placeCanvas(vw, vh); draw(); dirty = false; } };
-    if (!canvasW) { applySize(vw, vh); placeCanvas(vw, vh); draw(); dirty = false; return; }
-    if (vw > canvasW || vh > canvasH) { applySize(Math.max(vw, canvasW), Math.max(vh, canvasH)); placeCanvas(vw, vh); draw(); dirty = false; }
+    const redraw = (w: number, h: number) => {
+      if (frameId !== null) cancelAnimationFrame(frameId);
+      applySize(w, h); placeCanvas(vw, vh); paint();
+    };
+    if (Math.round(vw) > canvasW || Math.round(vh) > canvasH) redraw(Math.max(vw, canvasW), Math.max(vh, canvasH));
     else { placeCanvas(vw, vh); markDirty(); }
-    clearTimeout(settleTimer); settleTimer = window.setTimeout(settle, 150);
+    if (Math.round(vw) !== canvasW || Math.round(vh) !== canvasH) settleTimer = window.setTimeout(() => redraw(vw, vh), 150);
   }
   new ResizeObserver(resize).observe(overlay);
 
@@ -725,11 +749,6 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
       frameEl.hidden = false; Object.assign(frameEl.style, { left: `${offsetX + x}px`, top: `${offsetY + (s.y - y - hh)}px`, width: `${w}px`, height: `${hh}px` });
     }
   }
-  let frames = 0;
-  function loop() { if (dirty) { dirty = false; frames++; draw(); } requestAnimationFrame(loop); }
-  requestAnimationFrame(loop);
-  // Damping needs no timer (controls.update() keeps firing 'change' until it settles); a slow heartbeat only while G/R/S runs.
-  setInterval(() => { if (view === 'set' && modal) markDirty(); }, 500);
 
   function showLabel(it: Item, on: boolean, crowded = false) {
     if (it.shown !== on) { it.label.style.display = on ? '' : 'none'; it.shown = on; if (!on) it.lx = it.ly = NaN; }
@@ -755,6 +774,16 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
         if (on) want.push({ it, x: offsetX + ((v.x + 1) / 2) * s.x, y: offsetY + ((1 - v.y) / 2) * s.y, prio: sel ? 0 : hov ? 1 : id === shot?.camera.target ? 2 : entity.kind === 'character' ? 3 : entity.kind === 'environment' ? 5 : 4 });
       }
       if (!on) showLabel(it, false);
+    }
+    // Rank compact labels from the same projection. Hidden labels have no DOM bounds to rank by.
+    if (labelLimit !== null && want.length) {
+      const cx = offsetX + s.x / 2, cy = offsetY + s.y / 2;
+      const keep = new Set(pickLabels(want.map(({ it, x, y }) => ({
+        id: it.entity.id, kind: it.entity.kind, selected: selectedIds.includes(it.entity.id), size: -Math.hypot(x - cx, y - cy),
+      })), labelLimit));
+      for (let i = want.length - 1; i >= 0; i--) if (!keep.has(want[i].it.entity.id)) {
+        showLabel(want[i].it, false); want.splice(i, 1);
+      }
     }
     // Measure labels whose content or size class changed (one layout read for all of them).
     const fresh = want.filter(w => !w.it.lw);
@@ -972,7 +1001,7 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
   /** The shot camera frame at t. guide: the still-guide look (front markers, grid, light sky, local shadows; never in the viewport). */
   function capture(t: number, width: number, height: number, type = 'image/png', quality?: number, opts: { guide?: boolean } = {}) {
     if (entities.some(e => !modelReady(e))) throw Error('Blockout models are still loading. Try again in a moment.');
-    capturer.setPixelRatio(1); capturer.setSize(width, height, false);
+    const capturer = captureTarget(width, height);
     const cam = shotCam.clone(); cam.aspect = width / height; const at = pose(t); poseCamera(cam, at);
     standIns = true;
     try {
@@ -988,10 +1017,11 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
     const models = entities.map(e => e.model || '').join(',');
     const ck = signature ? `${signature}|${models}|${entities.every(modelReady)}|${width}x${height}` : '', cached = ck ? thumbs.get(ck) : undefined;
     if (cached) return cached;
-    capturer.setPixelRatio(1); capturer.setSize(width, height, false);
+    const capturer = captureTarget(width, height);
     const cam = shotCam.clone(); cam.aspect = width / height;
     poseCamera(cam, shotCameraAt(other, entities, other.duration * 0.5));
-    applyTime((other.start || 0) + other.duration * 0.5); cleanRender(capturer, cam, true, shotFocus(other)); applyTime(sceneTime());
+    try { applyTime((other.start || 0) + other.duration * 0.5); cleanRender(capturer, cam, true, shotFocus(other)); }
+    finally { applyTime(sceneTime()); }
     if (!ck) return captureCanvas;
     const copy = document.createElement('canvas'); copy.width = width; copy.height = height; copy.getContext('2d')!.drawImage(captureCanvas, 0, 0);
     thumbs.set(ck, copy); if (thumbs.size > 64) thumbs.delete(thumbs.keys().next().value!);
@@ -1050,7 +1080,7 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
     pointerInViewport: () => pointerInside, lastPointer: () => lastPointer,
     snapView, toggleProjection, frame,
     frameAll() { frame([]); },
-    setPlayhead(t: number) { playhead = t; applyTime(sceneTime()); },
+    setPlayhead(t: number) { playhead = t; applyTime(sceneTime()); markDirty(); },
     sceneTime: () => sceneTime(),
     setLivePose(p: ScenePose | null) { live = p; markDirty(); }, // [operate]
     /** [director-phone] Live preview only: aim the shot camera from an external source; null restores the shot's own aim. */
@@ -1067,6 +1097,7 @@ export function createDirectorScene(canvas: HTMLCanvasElement, labelsEl: HTMLEle
     lookThrough() { const p = pose(); world.position.set(...p.p); controls.target.set(...p.look); markDirty(); },
     setLabelMode(m: LabelMode) { if (labelMode !== m) { labelMode = m; markDirty(); } },
     labelMode: () => labelMode,
+    setLabelLimit(max: number | null) { if (labelLimit !== max) { labelLimit = max; remeasure(); } },
     /** Orbit and zoom around this object from now on without moving the view: the pivot moves to the object's depth on the
      *  view axis, so nothing on screen changes. aim = true puts the pivot on the object itself (the camera stays put but turns to it). */
     pivotOn(id: string, aim = false) {
