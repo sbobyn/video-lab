@@ -85,9 +85,18 @@ export function sweepStops(n: number, u: number): number[] {
     return 100 + (x - 100) * e;
   });
 }
-/** Drag one seam, kept between its neighbours with a 2 % gap. */
-export function moveStop(stops: number[], i: number, x: number): number[] {
-  const lo = (i > 0 ? stops[i - 1]! : 0) + 2, hi = (i < stops.length - 1 ? stops[i + 1]! : 100) - 2;
+/** Keep 44px touch targets apart. Below that physical limit, distribute the available space. */
+export const seamGap = (count: number, width: number) => width > 0 ? Math.min(100 / (count + 1), Math.max(2, 46 / width * 100)) : 2;
+export function fitStops(stops: number[], gap: number): number[] {
+  let last = 0;
+  return stops.map((x, i) => {
+    last = Math.max(last + gap, Math.min(x, 100 - (stops.length - i) * gap));
+    return last;
+  });
+}
+/** Drag one seam without crossing either neighbour. */
+export function moveStop(stops: number[], i: number, x: number, gap = 2): number[] {
+  const lo = (i > 0 ? stops[i - 1]! : 0) + gap, hi = (i < stops.length - 1 ? stops[i + 1]! : 100) - gap;
   return stops.map((v, k) => (k === i ? Math.max(lo, Math.min(hi, x)) : v));
 }
 

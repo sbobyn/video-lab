@@ -175,12 +175,13 @@ test('Cut batch reloads jobs right after submit so the row shows the running ver
     P: () => ({ id: 'p', shots: [shot] }), fresh: () => true, no: () => '01', DONE: ['completed', 'failed', 'uncertain', 'closed', 'invalidated', 'error'],
     modelSel: { value: 'wan' }, busy: false, quoted: [], batch: { replaceChildren() {} }, ctx: { apply() {} },
     h: (tag, attrs = {}, ...c) => ({ tag, ...attrs, textContent: c.join(''), className: attrs.class || '', append() {} }),
-    bindAndQuote: async () => ({ job: { validation: { compatible: true }, fingerprint: 'f' }, request: { requestId: 'r' }, est: 0 }),
+    announce() {}, videoKey: () => ({ key: 'same' }), picked: new Set(['s1']), useRefs: { checked: true },
     api: async path => { events.push(path.startsWith('generation/') ? path : 'project'); return path === 'generation/submit' ? { job: { id: 'r', status: 'queued' } } : path === 'generation/track' ? { job: { id: 'r', status: 'completed' } } : {}; },
     loadGen: async () => { events.push('loadGen'); }, draw: () => { events.push('draw'); }, sleep: async () => {}, Date, Math, Number, Error,
   };
   runInNewContext(ts.transpileModule(seq.slice(a, b) + '\nrun = runBatch;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx);
-  await ctx.run({ title: 'Wan' }, 'wan', [{ shot, est: 0, ok: true }], 1);
+  const prepared = { free: true, key: 'same', request: { requestId: 'r' }, fingerprint: 'f' };
+  await ctx.run({ title: 'Wan' }, 'wan', [{ shot, est: 0, ok: true, prepared }], 0);
   const submitted = events.indexOf('generation/submit'), tracked = events.indexOf('generation/track');
   assert.ok(submitted >= 0 && tracked > submitted);
   assert.deepEqual(events.slice(submitted + 1, submitted + 3), ['loadGen', 'draw'], events.join(' '));

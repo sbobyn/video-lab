@@ -69,7 +69,7 @@ async function definitionFor(st: GenState, id: string, refCount: number, middleC
   return r.definition;
 }
 
-/** Bind and quote one shot. Re-run this right before every submit: each submit needs a fresh binding. */
+/** Keep this request and fingerprint together. The server revalidates the binding on submit. */
 export async function prepareShotVideo(o: { project: DirectorProject; shot: Shot; st: GenState; definitionId: string; useReferences?: boolean; userPrompt?: string | null; backend?: 'cloud' | 'local'; acceptTimingChange?: boolean; startOnly?: boolean }) {
   const { project, shot: s, st } = o;
   const r = s.render; if (!r) throw Error('Make the blockout first');
