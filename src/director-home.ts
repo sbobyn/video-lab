@@ -1,16 +1,14 @@
-import { loadBlockoutModels } from './director-models';
 // Home / launch page: what video-lab does, how it works in three steps, starters, and your projects.
 import './director-home.css';
 import { homeCycle } from './director-home-cycle';
+import { frameTasks } from './director-layout-core';
 import './director-home-mobile.css'; // [mobile]
 import { TEMPLATES, makeEntity, makeShot } from '../shared/director.mjs';
 import type { DirectorProject, Shot } from '../shared/director.mjs';
 import { KIND_COLORS } from '../shared/prompt.mjs';
-import { renderStill } from './director-scene';
 import { api, h, ago, claudeDialog, toast, DEMO, demoBadge, REPO_URL } from './director-common';
 import { reportLink } from './director-report';
 import type { AgentStatus, Connect } from './director-common';
-import { openJourney } from './director-guide';
 import { checkList, openSetup } from './director-setup';
 import type { Check } from './director-setup';
 import { beforeAfter, guideManifest, guideUrl } from './director-media';
@@ -33,6 +31,7 @@ let agent: AgentStatus | null = null, connect: Connect = null;
 let showArchived = false;
 const jobsHost = h('span', { class: 'home-jobs' }); mountJobsPip(jobsHost, { projectId: '', api });
 const stills = new Map<string, string>();
+const drawPreview = frameTasks(fn => requestAnimationFrame(fn)).begin();
 const coverageProjects = new Map<string, Promise<DirectorProject>>();
 /** Start nonessential card work only when it becomes visible, once per card. */
 function whenVisible(el: HTMLElement, load: () => void) {
@@ -61,11 +60,28 @@ async function create(template: string) {
   } catch (e) { toast((e as Error).message, true); }
 }
 
-// What the first shot's camera sees halfway through (the first frame can start inside the set). Cached per key; '' when WebGL fails.
-function still(project: Pick<DirectorProject, 'scene'>, shot: Shot, key: string) {
-  let url = stills.get(key);
-  if (url === undefined) { try { url = renderStill(project, shot, 960, 540, (shot.duration || 0) / 2); } catch { url = ''; } stills.set(key, url); }
-  return url;
+// Keep the renderer and model payload off the saved-media path. A busy project grid
+// should never issue a burst of synchronous WebGL readbacks in one frame.
+async function previewStill(slot: HTMLElement, project: Pick<DirectorProject, 'scene'>, shot: Shot, key: string) {
+  const show = (url: string) => {
+    if (!slot.isConnected) return;
+    slot.classList.remove('is-loading');
+    slot.replaceChildren(url ? h('img', { src: url, alt: '', decoding: 'async' }) : h('span', { class: 'home-preview-note' }, 'Preview unavailable'));
+  };
+  const cached = stills.get(key);
+  if (cached) { show(cached); return; }
+  try {
+    const [{ renderStill }, { loadBlockoutModels }] = await Promise.all([import('./director-scene'), import('./director-models')]);
+    if (!slot.isConnected) return;
+    await loadBlockoutModels(project.scene.entities);
+    drawPreview(() => slot.isConnected, () => {
+      try {
+        const url = stills.get(key) || renderStill(project, shot, 960, 540, (shot.duration || 0) / 2);
+        stills.set(key, url); if (stills.size > 40) stills.delete(stills.keys().next().value!);
+        show(url);
+      } catch { show(''); }
+    });
+  } catch { show(''); }
 }
 function frame(url: string, cls = '') {
   return h('div', { class: `home-frame ${cls}` }, url ? h('img', { src: url, alt: '', decoding: 'async' }) : null);
@@ -125,12 +141,8 @@ export function starterCards(starters: Starter[], onPick: (key: string) => void)
       const m = starterMedia(c.s.key, entries);
       if (!c.slot.isConnected) continue;
       const fallback = () => whenVisible(c.el, () => {
-        void loadBlockoutModels(c.s.scene.entities).then(() => {
-          if (!c.slot.isConnected) return;
-          const url = still({ scene: c.s.scene }, c.s.shot, `starter:${c.s.key}`);
-          c.slot.replaceChildren(frame(url));
-          if (!url) c.slot.firstElementChild!.append(h('span', { class: 'home-preview-note' }, 'Preview unavailable'));
-        }).catch(() => { if (c.slot.isConnected) c.slot.replaceChildren(h('div', { class: 'home-frame' }, h('span', { class: 'home-preview-note' }, 'Preview unavailable'))); });
+        const box = frame('', 'is-loading'); c.slot.replaceChildren(box);
+        void previewStill(box, { scene: c.s.scene }, c.s.shot, `starter:${c.s.key}`);
       });
       if (m.kind !== 'still') {
         // The generated loop fills the card; hovering (or dragging on touch) scrubs the blockout in from the left.
@@ -195,7 +207,7 @@ function setupStatus(checks: Check[], dataDir: string) {
   const required = checks.filter(c => c.status === 'required');
   const cloud = checks.find(c => c.id === 'cloud');
   const [tone, text] = required.length ? ['bad', `Setup needs attention · ${required.length}`]
-    : cloud?.status === 'ok' ? ['ok', 'Comfy Cloud ready'] : ['warn', 'Add a Comfy Cloud key to generate'];
+    : cloud?.status === 'ok' ? ['ok', 'Comfy Cloud key set'] : ['ok', 'Local editing · Optional generation'];
   return h('details', { class: `home-status t-${tone}`, open: required.length > 0 },
     h('summary', {}, h('span', { class: 'home-dot' }), text),
     h('div', { class: 'home-status-pop' }, checkList(checks),
@@ -203,7 +215,7 @@ function setupStatus(checks: Check[], dataDir: string) {
 }
 
 function claudeHint() {
-  const text = agent?.connected ? `Claude connected${agent.name ? ` · ${agent.name}` : ''}` : 'Works with Claude — direct your scene in chat';
+  const text = agent?.connected ? `Claude connected${agent.name ? ` · ${agent.name}` : ''}` : 'Direct in chat with Claude';
   return h('button', { class: 'home-claude' + (agent?.connected ? ' on' : ''), type: 'button', onclick: () => claudeDialog(connect) }, h('span', { class: 'home-claude-mark', 'aria-hidden': 'true' }, '✳'), text);
 }
 
@@ -211,16 +223,24 @@ function claudeHint() {
  * Hero: a reel of blockout ↔ generated pairs (HERO_REEL), each the same camera, sweeping once as it arrives, then the
  * next every few seconds. It holds while the pointer is over it, a finger or the seam is on it, or it has focus; reduced
  * motion shows one pair, and the dots switch. Posters show first; a clip loads only for the pair on screen. Falls back to
- * Final Lap's seam when the reel's files are missing, then to the starters' blockout frames.
+ * Final Lap's seam when the reel's files are missing, then to a single blockout.
  */
 function heroSeam(starters: Starter[]) {
-  const slot = h('div', { class: 'home-hero-seam' }, heroReel(starters));
+  const slot = h('div', { class: 'home-hero-seam' }, h('div', { class: 'home-hero-stage is-loading' }));
   const first = heroFiles(HERO_REEL[0].id).posters[1];
   const probe = new Image();
   probe.onload = () => { if (slot.isConnected) heroCycle(slot); };
   probe.onerror = () => { void guideManifest().then(map => {
     const m = starterMedia('final-lap', [...map.values()]);
-    if (m.kind !== 'video' || !slot.isConnected) return;
+    if (!slot.isConnected) return;
+    if (m.kind !== 'video') {
+      const scene = starters.find(s => s.key === FEATURED) || starters[0];
+      const box = frame('', 'is-loading');
+      slot.replaceChildren(box);
+      if (scene) whenVisible(slot, () => void previewStill(box, scene, scene.shot, `starter:${scene.key}`));
+      else slot.replaceChildren();
+      return;
+    }
     const seam = beforeAfter({ before: guideUrl(m.before!), after: guideUrl(m.after!), kind: 'video', posters: m.posters?.map(guideUrl) as [string, string] | undefined, sweep: 'once', alt: `${m.label || 'The draft'}: the saved source blockout on the left and its generated result on the right. Drag the seam or use the arrow keys.` });
     slot.replaceChildren(seam, h('p', { class: 'home-hero-cap' }, h('strong', {}, 'Blockout → AI result.'), ' Drag the seam.', h('span', {}, m.label || 'Final Lap · The draft')));
   }); };
@@ -233,17 +253,28 @@ function heroCycle(slot: HTMLElement) {
   const label = h('span', { class: 'home-hero-label', 'aria-live': 'polite' });
   const dots = HERO_REEL.map((r, i) => h('button', { class: 'home-hero-dot', type: 'button', 'aria-label': `Show ${r.label}`, onclick: () => { show(i); restart(); } }, h('i')));
   let i = -1, seam: (HTMLElement & { dispose(): void }) | null = null, hold = 0;
+  let fade: Animation | undefined, outgoing: HTMLElement | undefined;
   // Warm the next pair's posters so the switch never shows an empty frame.
   const warm = (k: number) => { for (const p of heroFiles(HERO_REEL[k]!.id).posters) { const im = new Image(); im.src = guideUrl(p); } };
   function show(k: number) {
     if (k === i) return;
+    if (hold & 8) pause(false, 8);
     i = k; const r = HERO_REEL[k]!, f = heroFiles(r.id);
     const next = beforeAfter({ before: guideUrl(f.before), after: guideUrl(f.after), kind: 'video', posters: f.posters.map(guideUrl) as [string, string], sweep: reduced ? false : 'once',
       alt: `${r.label}: the saved source blockout on the left and its generated result on the right. Drag the seam or use the arrow keys.` });
-    next.classList.add('is-entering');
+    // A quick run through the dots can only retain one outgoing pair. Finish the previous transition
+    // first so the next reveal always starts above an opaque still, even after an interrupted fade.
+    fade?.cancel(); outgoing?.remove();
     const old = seam; seam = next; stage.append(next);
-    requestAnimationFrame(() => requestAnimationFrame(() => next.classList.remove('is-entering')));
-    if (old) { old.classList.add('is-leaving'); setTimeout(() => { old.dispose(); old.remove(); }, 450); }
+    if (old) {
+      old.inert = true; old.dispose();
+      if (reduced || !next.animate) old.remove();
+      else {
+        outgoing = old;
+        fade = next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: 'ease-in-out' });
+        fade.onfinish = () => { old.remove(); if (old === outgoing) { outgoing = undefined; fade = undefined; } };
+      }
+    }
     label.textContent = r.label;
     dots.forEach((d, j) => { d.classList.toggle('on', j === k); d.setAttribute('aria-current', j === k ? 'true' : 'false'); });
     warm(heroNext(k, HERO_REEL.length, false, false));
@@ -258,42 +289,36 @@ function heroCycle(slot: HTMLElement) {
     hold = on ? hold | why : hold & ~why;
     slot.classList.toggle('is-held', !!hold); cycle.pause(reduced || !!hold);
   };
-  const visible = () => cycle.hidden(document.hidden);
+  let inView = true;
+  const visible = () => cycle.hidden(document.hidden || !inView || !!document.querySelector('dialog[open]'));
+  const visibility = new IntersectionObserver(([entry]) => { inView = entry.isIntersecting; visible(); });
+  visibility.observe(slot);
   document.addEventListener('visibilitychange', visible);
+  document.addEventListener('toggle', visible, true);
   const detached = new MutationObserver(() => {
     if (slot.isConnected) return;
-    cycle.dispose(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('pointerup', pointerUp); window.removeEventListener('pointercancel', pointerUp); detached.disconnect();
+    fade?.cancel(); seam?.dispose();
+    document.removeEventListener('toggle', visible, true);
+    cycle.dispose(); visibility.disconnect(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('pointerup', pointerUp); window.removeEventListener('pointercancel', pointerUp); detached.disconnect();
   });
   detached.observe(document.body, { childList: true, subtree: true });
   cycle.pause(reduced); visible();
   stage.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse') pause(true, 1); });
   stage.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') pause(false, 1); });
   stage.addEventListener('pointerdown', () => pause(true, 2));
+  stage.addEventListener('click', ev => {
+    const toggle = (ev.target as Element).closest('.ba-toggle');
+    if (toggle) pause(toggle.getAttribute('aria-pressed') === 'false', 8);
+  });
   const pointerUp = () => { if (hold & 2) pause(false, 2); };
   window.addEventListener('pointerup', pointerUp);
   window.addEventListener('pointercancel', pointerUp);
   slot.addEventListener('focusin', () => pause(true, 4));
   slot.addEventListener('focusout', ev => { if (!slot.contains(ev.relatedTarget as Node)) pause(false, 4); });
-  slot.replaceChildren(stage, h('p', { class: 'home-hero-cap' }, h('strong', {}, 'Blockout → AI result.'), ' Drag the seam.',
+  slot.replaceChildren(stage, h('p', { class: 'home-hero-cap' }, h('strong', {}, 'Drag to compare'),
     h('span', { class: 'home-hero-dots', role: 'group', 'aria-label': 'Hero shots' }, ...dots), label));
   slot.classList.add('is-cycling'); if (reduced) slot.classList.add('is-still');
   show(0); restart();
-}
-// Fallback hero: the starters' first frames, cross-fading like a monitor.
-function heroReel(starters: Starter[]) {
-  const urls = starters.map(s => still({ scene: s.scene }, s.shot, `starter:${s.key}`)).filter(Boolean);
-  if (!urls.length) return h('div', { class: 'home-reel is-empty' });
-  const imgs = urls.map((u, i) => h('img', { src: u, alt: '', class: i === 0 ? 'on' : '' }));
-  const reel = h('div', { class: 'home-reel', 'aria-hidden': 'true' }, ...imgs,
-    h('span', { class: 'home-reel-corners' }), h('span', { class: 'home-reel-tag' }, h('i'), 'SHOT 01'));
-  if (imgs.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    let i = 0;
-    const timer = setInterval(() => {
-      if (!reel.isConnected) return clearInterval(timer);
-      imgs[i]!.classList.remove('on'); i = (i + 1) % imgs.length; imgs[i]!.classList.add('on');
-    }, 3600);
-  }
-  return reel;
 }
 
 async function importFile(file: File) {
@@ -353,6 +378,17 @@ function runLocally() {
   document.body.append(dlg); dlg.showModal(); done.focus();
 }
 
+function placeProjectMenu(pop: HTMLElement) {
+  const trigger = pop.previousElementSibling!.getBoundingClientRect();
+  const above = trigger.top - (document.querySelector('.home-top')?.clientHeight || 0);
+  const below = innerHeight - trigger.bottom;
+  const up = below < pop.scrollHeight + 12 && above > below;
+  const anchor = pop.parentElement!.getBoundingClientRect();
+  const left = Math.max(8, Math.min(trigger.right - pop.offsetWidth, innerWidth - 8 - pop.offsetWidth));
+  pop.style.left = `${left - anchor.left}px`;
+  pop.style.maxHeight = `${Math.max(60, (up ? above : below) - 12)}px`;
+  pop.style.top = `${(up ? trigger.top - pop.offsetHeight - 4 : trigger.bottom + 4) - anchor.top}px`;
+}
 function menu(p: Summary) {
   const close = () => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
   const act = (label: string, fn: () => Promise<void>) => h('button', { role: 'menuitem', type: 'button', onclick: async () => { close(); try { await fn(); } catch (e) { toast((e as Error).message, true); } } }, label);
@@ -370,19 +406,27 @@ function menu(p: Summary) {
   };
   const btn = h('button', { class: 'home-more', type: 'button', 'aria-label': `More actions for ${p.title}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (ev: Event) => {
     ev.preventDefault(); ev.stopPropagation();
-    document.querySelectorAll('.home-menu').forEach(m => { if (m !== pop) (m as HTMLElement).hidden = true; });
+    document.querySelectorAll<HTMLElement>('.home-menu').forEach(m => { if (m !== pop) { m.hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); } });
     pop.hidden = !pop.hidden; btn.setAttribute('aria-expanded', String(!pop.hidden));
-    if (!pop.hidden && (ev as MouseEvent).detail === 0) items()[0]?.focus();
+    if (!pop.hidden) {
+      placeProjectMenu(pop);
+      if ((ev as MouseEvent).detail === 0) items()[0]?.focus({ preventScroll: true });
+    }
   } }, '⋯');
   return [btn, pop];
 }
 
 function projectCard(p: Summary) {
-  const el = card(h('a', { class: 'home-project', href: `/director.html?project=${p.id}` }), h('div', { class: 'home-frame is-loading' }),
+  const box = frame('', 'is-loading');
+  const el = card(h('a', { class: 'home-project', href: projectUrl(p.id) }), box,
     p.title, `${plural(p.shots, 'shot')} · ${plural(p.entities, 'object')} · ${ago(p.updatedAt)}`);
-  void api(`director/project?id=${p.id}`).then(({ project }) => {
-    el.firstElementChild!.replaceWith(frame(project.shots[0] ? still(project, project.shots[0], `${p.id}:${project.revision}`) : ''));
-  }).catch(() => el.firstElementChild!.classList.remove('is-loading'));
+  whenVisible(el, () => {
+    void api(`director/project?id=${p.id}`).then(({ project }) => {
+      if (!el.isConnected) return;
+      if (project.shots[0]) void previewStill(box, project, project.shots[0], `${p.id}:${project.revision}`);
+      else box.classList.remove('is-loading');
+    }).catch(() => box.classList.remove('is-loading'));
+  });
   return h('div', { class: 'home-project-wrap' }, el, ...(DEMO ? [] : menu(p)));
 }
 
@@ -422,11 +466,26 @@ async function render() {
   const archivedList = showArchived ? h('div', { class: 'home-projects is-archived' }, ...archived.map(p => card(h('div', { class: 'home-project' }), null, p.title, `${plural(p.shots, 'shot')} · archived`,
     h('button', { class: 'home-btn ghost sm', type: 'button', onclick: async () => { try { await api('director/restore', { projectId: p.id }); toast(`Restored “${p.title}”`); void render(); } catch (e) { toast((e as Error).message, true); } } }, 'Restore')))) : null;
 
+  app.querySelectorAll<HTMLElement & { dispose(): void }>('.ba').forEach(el => el.dispose());
   app.replaceChildren(
     h('header', { class: 'home-top' },
       h('a', { class: 'brand', href: '/' }, h('span', { class: 'brand-mark' }), 'video-lab'),
-      h('nav', {}, DEMO ? demoBadge() : null, jobsHost,
-        h('button', { class: 'home-link', type: 'button', onclick: () => openJourney() }, 'Guide'),
+      h('nav', { 'aria-label': 'Workspace' }, DEMO ? demoBadge() : null, jobsHost,
+        !DEMO && (projects.length || archivedCount) ? h('a', { class: 'home-link', href: '#projects', onclick: (ev: Event) => {
+          ev.preventDefault();
+          document.getElementById('projects')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+          document.getElementById('projects-title')?.focus({ preventScroll: true });
+        } }, 'Projects') : null,
+        h('button', { class: 'home-link', type: 'button', onclick: async (ev: Event) => {
+          const button = ev.currentTarget as HTMLButtonElement;
+          if (button.getAttribute('aria-busy') === 'true') return;
+          button.setAttribute('aria-busy', 'true');
+          try {
+            const { openJourney } = await import('./director-guide');
+            if (button.isConnected && !document.querySelector('dialog[open]')) openJourney();
+          } catch { toast('Could not open the guide. Reload the page and try again.', true); }
+          finally { button.removeAttribute('aria-busy'); }
+        } }, 'Guide'),
         h('button', { class: 'home-link', type: 'button', onclick: () => openSetup() }, 'Setup'))),
     // Phones list projects before starters, except for someone new (fewer than 3 projects): starters first.
     h('main', { class: 'home' + (projects.length < 3 ? ' is-new' : '') },
@@ -436,16 +495,18 @@ async function render() {
           h('div', { class: 'home-actions' }, ...actions),
           // Said up front, before anyone tries to change something.
           DEMO ? h('p', { class: 'home-demo-note', role: 'note' }, h('strong', {}, 'Read-only demo.'), ' Open any scene and look around: camera, cast, stills and videos. Editing and generating run on your own machine.') : null,
-          h('div', { class: 'home-meta' }, claudeHint(), setup && !DEMO ? setupStatus(setup.checks, setup.dataDir) : null)),
+          h('div', { class: 'home-meta' }, setup && !DEMO ? setupStatus(setup.checks, setup.dataDir) : null, claudeHint())),
         heroSeam(starters)),
       steps(),
       starterSection,
       // The demo's projects are the finished scenes above; it has no "Your projects".
-      DEMO ? null : h('section', { class: 'home-section', 'aria-labelledby': 'projects-title' },
-        h('div', { class: 'home-head' }, h('h2', { id: 'projects-title' }, 'Your projects'), projects.length ? h('span', {}, String(projects.length)) : null, h('i', { class: 'grow' }),
-          fileInput, h('button', { class: 'home-link', type: 'button', title: 'A project (.previs.zip) or a shared asset (.previs-asset.zip)', onclick: () => fileInput.click() }, 'Import…'),
-          DEMO ? null : blenderInput, DEMO ? null : h('button', { class: 'home-link', type: 'button', title: 'A zip of the folder scripts/blender/previs_export.py wrote: Blender’s camera, objects and frames become a new project', onclick: () => blenderInput.click() }, 'Import Blender shot…'),
-          archivedCount ? h('button', { class: 'home-link home-archived', type: 'button', 'aria-pressed': String(showArchived), onclick: () => { showArchived = !showArchived; void render(); } }, showArchived ? 'Hide archived' : `Archived · ${archivedCount}`) : null),
+      DEMO ? null : h('section', { class: 'home-section', id: 'projects', 'aria-labelledby': 'projects-title' },
+        h('div', { class: 'home-project-head' },
+          h('div', { class: 'home-head' }, h('h2', { id: 'projects-title', tabIndex: -1 }, 'Your projects'), projects.length ? h('span', {}, String(projects.length)) : null,
+            archivedCount ? h('button', { class: 'home-link home-archived', type: 'button', 'aria-pressed': String(showArchived), onclick: () => { showArchived = !showArchived; void render(); } }, showArchived ? 'Hide archived' : `Archived · ${archivedCount}`) : null),
+          h('div', { class: 'home-imports' },
+            fileInput, h('button', { class: 'home-link', type: 'button', title: 'A project (.previs.zip) or a shared asset (.previs-asset.zip)', onclick: () => fileInput.click() }, 'Import…'),
+            blenderInput, h('button', { class: 'home-link', type: 'button', title: 'A zip of the folder scripts/blender/previs_export.py wrote: Blender’s camera, objects and frames become a new project', onclick: () => blenderInput.click() }, 'Import Blender shot…'))),
         list, archivedList)),
     h('footer', { class: 'home-foot' }, h('a', { class: 'home-link', href: REPO_URL, target: '_blank', rel: 'noopener' }, 'GitHub ↗'), reportLink()));
 }
@@ -453,7 +514,7 @@ async function render() {
 const heroHead = () => [
   h('p', { class: 'home-eyebrow' }, 'Previsualization for AI video'),
   h('h1', {}, 'Block out the scene.', h('br'), h('span', {}, 'Generate the shot you meant.')),
-  h('p', { class: 'home-lede' }, 'Arrange a scene in 3D, direct the camera, and Comfy turns it into video.')];
+  h('p', { class: 'home-lede' }, 'Stage a scene in 3D, move the camera and cut a film locally. Connect ComfyUI or Comfy Cloud for generated takes.')];
 // The headline paints at once, before the projects, starters and their models load; the full page then keeps it in place (no second fade).
 let shellShown = false;
 function shell() {
@@ -461,11 +522,12 @@ function shell() {
   shellShown = true;
   app.replaceChildren(
     h('header', { class: 'home-top' }, h('a', { class: 'brand', href: '/' }, h('span', { class: 'brand-mark' }), 'video-lab')),
-    h('main', { class: 'home is-new' }, h('section', { class: 'home-hero' }, h('div', { class: 'home-hero-copy is-shown' }, ...heroHead()), h('div', { class: 'home-hero-seam' }, h('div', { class: 'home-reel is-empty' })))));
+    h('main', { class: 'home is-new' }, h('section', { class: 'home-hero' }, h('div', { class: 'home-hero-copy is-shown' }, ...heroHead()), h('div', { class: 'home-hero-seam' }, h('div', { class: 'home-hero-stage is-loading' })))));
 }
 
 export function renderHome() {
   shell();
+  window.addEventListener('resize', () => document.querySelectorAll<HTMLElement>('.home-menu:not([hidden])').forEach(placeProjectMenu));
   document.addEventListener('click', ev => {
     document.querySelectorAll('.home-menu').forEach(m => { (m as HTMLElement).hidden = true; m.previousElementSibling?.setAttribute('aria-expanded', 'false'); });
     const status = document.querySelector<HTMLDetailsElement>('.home-status[open]');

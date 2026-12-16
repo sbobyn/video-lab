@@ -22,12 +22,25 @@ export function guideManifest() {
 }
 
 const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-/** Calls cb(true/false) as el enters or leaves the viewport (true at once when unsupported). */
+// IntersectionObserver still reports the page behind a modal. Pause those decoders too.
 function onVisible(el: Element, cb: (on: boolean) => void) {
-  if (typeof IntersectionObserver !== 'function') { cb(true); return () => {}; }
-  const io = new IntersectionObserver(es => { for (const e of es) cb(e.isIntersecting); });
-  io.observe(el);
-  return () => io.disconnect();
+  let active = true, intersecting = false, last = false;
+  const update = () => {
+    const on = intersecting && !document.hidden && el.isConnected && (!document.querySelector('dialog[open]') || !!el.closest('dialog[open]'));
+    if (active && on !== last) { last = on; cb(on); }
+  };
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    intersecting = entries[entries.length - 1]?.isIntersecting ?? false; update();
+  }) : null;
+  if (io) io.observe(el);
+  else { intersecting = true; queueMicrotask(update); }
+  document.addEventListener('toggle', update, true);
+  document.addEventListener('visibilitychange', update);
+  return () => {
+    active = false; io?.disconnect();
+    document.removeEventListener('toggle', update, true);
+    document.removeEventListener('visibilitychange', update);
+  };
 }
 
 /**
@@ -46,7 +59,7 @@ export function beforeAfter(o: { before: string; after: string; kind: 'image' | 
   const seam = h('div', { class: 'ba-seam', role: 'slider', tabindex: 0, 'aria-label': `Compare: ${la} left, ${lb} right`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 50, 'aria-valuetext': `${la} 50%` });
   const tagL = h('span', { class: 'ba-tag l' }, la), tagR = h('span', { class: 'ba-tag r' }, lb);
   const el = h('figure', { class: 'ba' + (o.reveal ? ' is-reveal' : ''), 'aria-label': o.alt || `${la} and ${lb}, side by side` }, a, b, seam, tagL, tagR);
-  let x = 50, touched = o.sweep === false || !!o.reveal, visible = false, raf = 0, playing = o.kind === 'video' && !reduced();
+  let x = 50, touched = o.sweep === false || !!o.reveal, visible = false, raf = 0, playing = o.kind === 'video' && !o.reveal && !reduced();
   const set = (v: number) => { x = Math.max(0, Math.min(100, v)); el.style.setProperty('--x', `${x}%`); seam.setAttribute('aria-valuenow', String(Math.round(x))); seam.setAttribute('aria-valuetext', `${la} ${Math.round(x)}%`); tagL.hidden = x < 6; tagR.hidden = x > 94; };
   const stop = () => { touched = true; cancelAnimationFrame(raf); raf = 0; };
   const sweep = (t0: number) => (now: number) => {
@@ -70,23 +83,40 @@ export function beforeAfter(o: { before: string; after: string; kind: 'image' | 
     ev.preventDefault(); ev.stopPropagation(); stop(); set(v);
   });
   // Missing media (not captured yet): say so instead of showing a broken frame.
-  const missing = () => { stop(); el.classList.add('is-missing'); el.dataset.missing = 'Example media is unavailable.'; el.replaceChildren(); };
+  const missing = () => { dispose(); el.classList.add('is-missing'); el.dataset.missing = 'Example media is unavailable.'; el.replaceChildren(); };
   a.addEventListener('error', missing); b.addEventListener('error', missing);
   let disconnect = () => {}, visibility = () => {};
-  const dispose = () => { stop(); disconnect(); document.removeEventListener('visibilitychange', visibility); if (o.kind === 'video') { (a as HTMLVideoElement).pause(); (b as HTMLVideoElement).pause(); } };
+  const dispose = () => {
+    stop(); disconnect(); playing = visible = false;
+    for (const v of [a, b]) {
+      v.removeEventListener('error', missing);
+      v.removeEventListener('loadeddata', visibility);
+      if (v instanceof HTMLVideoElement) v.pause();
+    }
+  };
   if (o.kind === 'video') {
     const va = a as HTMLVideoElement, vb = b as HTMLVideoElement;
     const toggle = h('button', { class: 'ba-toggle', type: 'button' });
-    const paint = () => { toggle.textContent = playing ? '❚❚' : '▶'; toggle.setAttribute('aria-label', playing ? 'Pause both videos' : 'Play both videos'); };
+    const paint = () => { toggle.textContent = playing ? '❚❚' : '▶'; toggle.setAttribute('aria-label', playing ? 'Pause both videos' : 'Play both videos'); toggle.setAttribute('aria-pressed', String(playing)); };
     const apply = () => {
-      for (const v of [va, vb]) if (visible && !v.src && v.dataset.src) { v.src = v.dataset.src; v.preload = 'auto'; }
-      if (playing && visible && !document.hidden && va.readyState >= 2 && vb.readyState >= 2) { void va.play().catch(() => {}); void vb.play().catch(() => {}); } else { va.pause(); vb.pause(); }
+      for (const v of [va, vb]) if (visible && (playing || !v.poster) && !v.src && v.dataset.src) { v.src = v.dataset.src; v.preload = 'auto'; }
+      if (playing && visible && el.isConnected && !document.hidden && va.readyState >= 2 && vb.readyState >= 2) { void va.play().catch(() => {}); void vb.play().catch(() => {}); } else { va.pause(); vb.pause(); }
     };
     va.addEventListener('loadeddata', apply); vb.addEventListener('loadeddata', apply);
-    toggle.onclick = () => { playing = !playing; paint(); apply(); };
+    let explicit = false;
+    toggle.onclick = () => { explicit = true; playing = !playing; if (!playing) stop(); paint(); apply(); };
+    // The grid can show many pairs at once. Use the matched posters until the user previews a card.
+    if (o.reveal) {
+      const hover = (on: boolean, ev: PointerEvent) => {
+        if (explicit || reduced() || ev.pointerType !== 'mouse') return;
+        playing = on; paint(); apply();
+      };
+      el.addEventListener('pointerenter', e => hover(true, e));
+      el.addEventListener('pointerleave', e => hover(false, e));
+    }
     va.addEventListener('timeupdate', () => { if (Math.abs(vb.currentTime - va.currentTime) > 0.12) vb.currentTime = va.currentTime; });
     va.addEventListener('play', () => { vb.currentTime = va.currentTime; });
-    visibility = apply; document.addEventListener('visibilitychange', visibility);
+    visibility = apply;
     el.append(toggle); paint();
     disconnect = onVisible(el, on => { visible = on; apply(); if (on && !touched && !reduced() && !raf) raf = requestAnimationFrame(sweep(performance.now())); });
   } else disconnect = onVisible(el, on => { visible = on; if (on && !touched && !reduced() && !raf) raf = requestAnimationFrame(sweep(performance.now())); });
@@ -100,12 +130,11 @@ export function loopClip(o: { src: string; poster?: string; alt: string }) {
   const toggle = h('button', { class: 'ba-toggle', type: 'button' });
   let playing = !reduced(), visible = false;
   const paint = () => { toggle.textContent = playing ? '❚❚' : '▶'; toggle.setAttribute('aria-label', playing ? 'Pause' : 'Play'); };
-  const apply = () => { if (!v.src) { v.src = o.src; v.preload = 'auto'; } if (playing && visible && !document.hidden) void v.play().catch(() => {}); else v.pause(); };
+  const apply = () => { if (visible && !document.hidden && !v.src) { v.src = o.src; v.preload = 'auto'; } if (playing && visible && el.isConnected && !document.hidden) void v.play().catch(() => {}); else v.pause(); };
   toggle.onclick = () => { playing = !playing; paint(); apply(); };
   const el = h('figure', { class: 'lc' }, v, toggle);
   paint(); const disconnect = onVisible(el, on => { visible = on; if (on || v.src) apply(); });
-  document.addEventListener('visibilitychange', apply);
-  return Object.assign(el, { dispose() { disconnect(); document.removeEventListener('visibilitychange', apply); v.pause(); } });
+  return Object.assign(el, { dispose() { disconnect(); v.pause(); } });
 }
 
 /** A screenshot with numbered boxes (fractions of the image) and a matching legend. */
