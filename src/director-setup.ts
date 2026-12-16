@@ -33,13 +33,18 @@ const CAN: Can[] = [
   { what: 'Build scenes, frame shots, make blockouts', needs: 'FFmpeg', now: ok => ok('ffmpeg') },
   { what: 'Cut the shots and export the film', needs: 'FFmpeg', now: ok => ok('ffmpeg') },
   { what: 'Cast images and stills', needs: 'Comfy Cloud key and PREVIS_ALLOW_PAID=1, or local ComfyUI', now: ok => (ok('cloud') && ok('paid-on')) || ok('local') },
-  { what: 'Generate video', needs: 'Comfy Cloud key, PREVIS_ALLOW_PAID=1', now: ok => ok('cloud') && ok('paid-on') },
+  { what: 'Partner video models', needs: 'Comfy Cloud key and PREVIS_ALLOW_PAID=1', now: ok => ok('cloud') && ok('paid-on') },
+  { what: 'Connect to local ComfyUI', needs: 'A running server at PREVIS_COMFY_URL', now: ok => ok('local') },
   { what: 'Aim the shot camera with your phone', needs: 'Phone HTTPS settings', now: (_ok, phone) => phone },
 ];
 
 const code = (text: string) => {
   const b = h('button', { class: 'btn sm', type: 'button' }, 'Copy');
-  b.onclick = async () => { await navigator.clipboard.writeText(text).catch(() => {}); b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Copy'), 1400); };
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; }
+    catch { b.textContent = 'Select text'; b.title = 'Clipboard unavailable. Select and copy the command manually.'; }
+    setTimeout(() => { b.textContent = 'Copy'; b.title = ''; }, 2300);
+  };
   return h('div', { class: 'code' }, text, b);
 };
 
@@ -66,7 +71,7 @@ export function setupBody(s: Setup | null, phone: { available: boolean } | null)
       h('table', { class: 'setup-can' },
         h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Needs'), h('th', {}, 'Now'))),
         h('tbody', {}, ...CAN.map(c => { const on = !!s && c.now(ok, !!phone?.available); return h('tr', {}, h('th', { scope: 'row' }, c.what), h('td', {}, c.needs), h('td', { class: on ? 'yes' : 'no' }, on ? '✓ Ready' : '–')); }))),
-      h('p', { class: 'note' }, 'Every paid run shows its estimated cost first and waits for your approval.')),
+      h('p', { class: 'note' }, 'Local video needs a compatible workflow, nodes and model weights, such as Wan VACE. Reachability alone cannot verify them. Partner workflows can still cost money on Local. Review the quote and any unknown charges before approval.')),
     h('section', {}, h('h3', {}, 'Optional'),
       h('dl', { class: 'setup-opt' },
         h('dt', {}, 'Comfy Cloud key', h('span', { class: cloud ? 'ok' : '' }, cloud ? 'Set' : 'Not set')),

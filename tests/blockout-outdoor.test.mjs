@@ -14,6 +14,6 @@ test('terrain scenes get a daylight sky, haze and stronger fill; studio sets kee
 
 test('every shot-camera render of a terrain scene hides the flat ground, road and grid; the editor view keeps them', () => {
   assert.match(src, /applyEnv\(stage, project\.scene\.environment\.preset, outdoor\); hideFlatGround\(stage, outdoor\);/, 'renderStill');
-  assert.match(src, /function cleanRender[\s\S]{0,400}const restore = hideFlatGround\(\{ ground, road, grid \}, env\.endsWith\(':outdoor'\)\);\s*r\.render\(scene, cam\);\s*restore\(\);/, 'monitor and capture');
+  assert.match(src, /function cleanRender[\s\S]{0,400}const restore = hideFlatGround\(\{ ground, road, grid \}, env\.endsWith\(':outdoor'\)\);\s*try \{ r\.render\(scene, cam\); \}\s*finally \{\s*restore\(\);/, 'monitor and capture');
   assert.match(src, /if \(view === 'set'\) \{[\s\S]{0,200}scene\.fog = null;\s*composer\.render\(\);/, 'editor view stays fog-free');
 });

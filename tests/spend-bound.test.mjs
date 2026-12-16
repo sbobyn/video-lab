@@ -105,8 +105,8 @@ test('cast images board: quoting shows the table and waits; the approved total b
   const looks = await read('director-looks.ts');
   const sent = [], picked = new Set(['e1', 'e2', 'e3']), ents = [...picked].map(id => ({ id, name: id.toUpperCase(), kind: 'prop' }));
   const api = async (path, body) => { sent.push({ path, body: JSON.parse(JSON.stringify(body)) }); if (path === 'director/refgen/prepare') return { job: quoted(`j${sent.length}`, body.entityId === 'e3' ? null : 0.42) }; if (path === 'director/refgen/submit') return { job: { id: body.requestId, status: 'completed' } }; return { job: { status: 'completed' } }; };
-  const batch = h('div');
-  const ctx = { announce() {}, announceQuote() {}, refocus() {}, h, api, batch, quoteBtn: {}, busy: false, plan: [], picked, views: {}, presetSel: { value: 'flux-3' }, countSel: { value: '1' }, P: () => ({ id: 'p', scene: { entities: ents } }), lookViews: () => ({ front: 'Front' }), lookPrompt: () => 'look', aspectFor: () => '4:3', lookSource: () => null,
+  const batch = h('div'); batch.focus = () => {};
+  const ctx = { announce() {}, announceQuote() {}, refocus() {}, h, api, batch, selected: () => ents.filter(e => picked.has(e.id)), quoteBtn: {}, busy: false, plan: [], picked, views: {}, presetSel: { value: 'flux-3' }, countSel: { value: '1' }, P: () => ({ id: 'p', scene: { entities: ents } }), lookViews: () => ({ front: 'Front' }), lookPrompt: () => 'look', aspectFor: () => '4:3', lookSource: () => null,
     ctx: { reloadRefgen: async () => {}, refgen: () => ({ paidExecutionEnabled: true }) }, draw() {}, syncToolbar() {}, toast() {}, sleep: async () => {}, ...spend };
   runInNewContext(compile(between(looks, '  quoteBtn.onclick = async () => {', "\n  const dlg = h('dialog', { class: 'looks'")), ctx);
   await ctx.quoteBtn.onclick();
@@ -116,21 +116,26 @@ test('cast images board: quoting shows the table and waits; the approved total b
   assert.match(text(batch), /Estimated total.*≈ \$0\.84/);
   assert.equal(cap.value, '1.05'); assert.equal(go.disabled, true);
   approve.checked = true; approve.onchange(); assert.equal(go.disabled, false);
-  cap.value = '0.60'; go.onclick();
+  cap.value = '0.60'; go.onclick(); go.onclick();
   for (let i = 0; i < 20 && ctx.busy !== false; i++) await new Promise(r => setTimeout(r, 0));
   await new Promise(r => setTimeout(r, 5));
   const submits = sent.filter(x => x.path === 'director/refgen/submit');
   assert.equal(submits.length, 1, 'the second $0.42 request would pass the $0.60 approved and is not sent');
   assert.equal(submits[0].body.approval.allowance.maxAmount, 0.6);
   assert.match(text(batch), /would pass the \$0\.60 you approved.*Stopped/);
+  assert.match(text(batch), /1 of 2 completed/);
+  assert.doesNotMatch(text(batch), /Done/);
+  assert.deepEqual([...picked], ['e2', 'e3'], 'unfinished and unpriced objects stay selected');
+  approve.onchange(); go.onclick(); await new Promise(r => setTimeout(r, 0));
+  assert.equal(sent.filter(x => x.path === 'director/refgen/submit').length, 1, 'the consumed approval cannot be reused');
 });
 
 test('cast images board: with no cloud key on the server, Quote lists each object as needing a key and sends nothing', async () => {
   const looks = await read('director-looks.ts');
   const sent = [], picked = new Set(['e1', 'e2']), ents = [...picked].map(id => ({ id, name: id.toUpperCase(), kind: 'prop' }));
   const api = async (path, body) => { sent.push({ path, body }); return { job: quoted('j', 0.42) }; };
-  const batch = h('div');
-  const ctx = { announce() {}, announceQuote() {}, refocus() {}, h, api, batch, quoteBtn: {}, busy: false, plan: [], picked, views: {}, presetSel: { value: 'flux-3' }, countSel: { value: '1' }, P: () => ({ id: 'p', scene: { entities: ents } }), lookViews: () => ({ front: 'Front' }), lookPrompt: () => 'look', aspectFor: () => '4:3', lookSource: () => null,
+  const batch = h('div'); batch.focus = () => {};
+  const ctx = { announce() {}, announceQuote() {}, refocus() {}, h, api, batch, selected: () => ents.filter(e => picked.has(e.id)), quoteBtn: {}, busy: false, plan: [], picked, views: {}, presetSel: { value: 'flux-3' }, countSel: { value: '1' }, P: () => ({ id: 'p', scene: { entities: ents } }), lookViews: () => ({ front: 'Front' }), lookPrompt: () => 'look', aspectFor: () => '4:3', lookSource: () => null,
     ctx: { reloadRefgen: async () => {}, refgen: () => ({ paidExecutionEnabled: true, cloudCredential: false, presets: [{ id: 'flux-3', backend: 'cloud' }] }) }, draw() {}, syncToolbar() {}, toast() {}, sleep: async () => {}, ...spend };
   runInNewContext(compile(between(looks, '  quoteBtn.onclick = async () => {', "\n  const dlg = h('dialog', { class: 'looks'")), ctx);
   await ctx.quoteBtn.onclick();

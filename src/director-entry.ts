@@ -18,7 +18,7 @@ export function showStartupFailure(error: unknown, demo = Boolean(import.meta.en
     return node;
   };
   const title = el('h1', { id: 'startup-failure-title', tabindex: '-1', style: 'font-size:20px;margin:0 0 8px' }, 'The workspace couldn’t start');
-  const box = el('div', { class: 'empty-state', role: 'alert', 'aria-labelledby': 'startup-failure-title', style: 'margin:80px auto;max-width:460px;text-align:left' });
+  const box = el('div', { class: 'empty-state', role: 'alert', 'aria-labelledby': 'startup-failure-title', style: 'grid-row:1/-1;align-self:center;margin:auto;max-width:460px;max-height:100dvh;overflow:auto;text-align:left' });
   box.append(title,
     el('p', {}, graphics
       ? 'The 3D view couldn’t be created. Your browser or device may have graphics (WebGL) turned off or unavailable. Check the browser’s graphics settings, then reload.'
@@ -32,7 +32,10 @@ export function showStartupFailure(error: unknown, demo = Boolean(import.meta.en
   actions.append(reload, el('a', { class: 'btn', href: base }, 'Back to projects'));
   if (!demo) actions.append(el('a', { class: 'btn', href: `${base}setup.html` }, 'Check setup'));
   box.append(actions);
-  (document.getElementById('app') ?? document.body).replaceChildren(box);
+  const app = document.getElementById('app') ?? document.body;
+  app.replaceChildren(box);
+  app.inert = false;
+  document.getElementById('opening')?.remove();
   title.focus();
 }
 

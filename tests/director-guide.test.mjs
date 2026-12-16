@@ -83,7 +83,7 @@ test('five stages navigate only their supplied action and explain costs and limi
 
 test('workspace guide opens existing controls without editing, capturing or generating', async () => {
   const workspace = await readFile(new URL('../src/director.ts', import.meta.url), 'utf8');
-  const start = workspace.indexOf('function showJourney() {');
+  const start = workspace.indexOf('function focusStep() {');
   const end = workspace.indexOf('\n// Draggable panel edges.', start);
   assert.ok(start > 0 && end > start);
   const calls = [];
@@ -91,7 +91,7 @@ test('workspace guide opens existing controls without editing, capturing or gene
   const forbidden = name => () => calls.push(`FORBIDDEN ${name}`);
   const context = {
     project: { title: 'Scene', scene: { entities: [] }, shots: [{}] },
-    collapsed: { side: true }, step: 'cut',
+    collapsed: { side: true }, step: 'cut', mobile: null,
     openJourney: o => { options = o; },
     setStep: k => { calls.push(['step', k]); context.step = k; },
     setCollapsed: (panel, value) => { calls.push([panel, value]); context.collapsed[panel] = value; },
@@ -104,7 +104,7 @@ test('workspace guide opens existing controls without editing, capturing or gene
   runInNewContext(compile(workspace.slice(start, end)), context);
   context.showJourney();
   assert.deepEqual(calls, [], 'opening the guide performs no action');
-  assert.match(options.context, /Scene · 0 objects · 1 shots · 0 saved video assets/);
+  assert.equal(options.context, 'Scene · 0 objects · 1 shot · 0 saved videos.');
   assert.deepEqual(Object.keys(options.actions), ['build', 'cast', 'shoot', 'generate', 'cut']);
   const run = id => { calls.length = 0; options.actions[id](); return JSON.parse(JSON.stringify(calls)); };
   assert.deepEqual(run('build'), [['step', 'build'], ['side', false], 'build focus'], 'build leaves Cut and reopens the side panel');
@@ -113,6 +113,12 @@ test('workspace guide opens existing controls without editing, capturing or gene
   assert.deepEqual(run('shoot'), [['step', 'shoot'], 'shoot focus']);
   assert.deepEqual(run('generate'), [['step', 'shoot'], 'render settings'], 'generate only opens the settings/quote dialog');
   assert.deepEqual(run('cut'), [['step', 'cut'], 'cut focus']);
+  context.mobile = { active: () => true, focusStep: () => calls.push('visible mobile tab') };
+  context.project.scene.entities = [{ shape: 'group' }, { shape: 'person' }];
+  context.project.assets = [{ mime: 'video/mp4' }, { mime: 'image/png' }];
+  context.showJourney();
+  assert.equal(options.context, 'Scene · 1 object · 1 shot · 1 saved video.');
+  assert.deepEqual(run('shoot'), [['step', 'shoot'], 'visible mobile tab']);
   context.project = undefined; calls.length = 0;
   context.showJourney();
   assert.deepEqual(calls, ['Wait for the project to finish loading.']);

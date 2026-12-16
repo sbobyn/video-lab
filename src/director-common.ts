@@ -34,6 +34,35 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<s
   return el;
 }
 
+/** Each media grid owns its thumbnails. Load only visible videos and detach them on filter/close. */
+export function videoPreviews() {
+  const pending = new Set<HTMLVideoElement>();
+  const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const video = entry.target as HTMLVideoElement;
+      if (!pending.has(video) || !video.isConnected || !video.closest('dialog[open]')) continue;
+      if (!entry.isIntersecting) video.pause();
+      else if (!video.hasAttribute('src')) video.src = video.dataset.source!;
+    }
+  }) : null;
+  return {
+    attach(video: HTMLVideoElement, url: string) {
+      pending.add(video);
+      if (observer) { video.dataset.source = url; observer.observe(video); }
+      else video.src = url;
+      return video;
+    },
+    release() {
+      observer?.disconnect();
+      for (const video of pending) {
+        video.pause();
+        if (video.hasAttribute('src')) { video.removeAttribute('src'); video.load(); }
+      }
+      pending.clear();
+    },
+  };
+}
+
 /** The modal dialog on top, if any: everything outside it is inert, so toasts and announcements have to live inside it. */
 const liveHost = (): HTMLElement => Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).filter(d => d.matches(':modal')).pop() ?? document.body;
 export const SR_ONLY = 'position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0';

@@ -3,7 +3,8 @@
 Review started 2026-12-15 by the existing Video Lab lead. Source: `main` at
 `db79fbf269453550080d91b3b7c1cf4d9dc9632b`; implementation branch
 `fix/ste-3088-cohesive-workspace`. Changes and runtime evidence below are scoped to
-that candidate and its reviewed patch. This is not release or human acceptance.
+that candidate unless marked [workspace follow-up](#workspace-follow-up).
+Release and human acceptance remain pending.
 
 ## Product direction
 
@@ -123,17 +124,95 @@ Private screenshots and machine-readable evidence stay outside the public reposi
 Late preference fallback refinements are covered by fixtures; the runtime observations
 above precede those refinements and do not simulate a real storage denial.
 
-**Open performance finding:** attribute the starter-loading318ms task before changing
-asset decode, shader warm-up or thumbnail scheduling further. Record a trace with
-startup marks and a representative large project; compare cold/warm runs on qualified
-hardware. The warmed sample does not prove the absence of interactive or memory issues.
+### Workspace follow-up
 
-**Remaining interaction debt:** Make blockout currently opens the broader Generate
-video dialog, where capture remains usable without a provider. Preserve that working
-path, but separate its capture-only entry intent from the paid-generation primary
-action in a later scoped design change. Library/cast/shared-image relationships,
-advanced camera modes, batch operations and every modal need deliberate state-by-state
-review; the feature-purpose inventory is source review, not blanket visual acceptance.
+2026-12-15 · base `91f1446e23f819724198d7409556a7cb8d6a6cc4` ·
+`fix/ste-3088-workflow-and-loading`. This builds on the first review. The
+measurements below use the built-in browser, a separate loopback server,
+disposable data and no provider keys. WebGL reported ANGLE Metal on Apple M4 Max.
+
+**What changed for a creator**
+
+- Projects prioritizes saved previews. Offscreen cards wait, and opening Setup
+  pauses the showcase. Cast images filters by name or handle and builds the
+  shared-image choices on demand. Closing Library and Take lab releases their media.
+- The [Story editor](../../src/director-story.ts) keeps unsent titles and
+  descriptions through panel rebuilds and resizing. A saved change arriving during
+  editing offers a comparison and an explicit choice. A failed save can be retried.
+  Drafts live in this tab. The browser may suppress a leave warning.
+- [Camera blockout](../../src/director-blockout.ts) separates free local recording
+  from generation. [Capture](../../src/director-capture.ts) checks shot and scene
+  inputs across model loading, frame recording and encoding. Stopping before
+  encoding keeps the previous clip. An engine asset completed before an input
+  mismatch can remain unattached. These client checks cannot serialize remote writes.
+- Cut follows saved order, versions and trims, including repeated shots. A partial
+  preview cannot be exported. The per-shot board protects repeated clips until
+  a per-occurrence editor exists. Quotes bind to the reviewed shot and inputs.
+  Unknown submissions and accepted jobs awaiting collection require different
+  recovery actions. Neither implies a free retry or a chosen take.
+- Compare and Overlay share playback controls above the media. Opening Take lab
+  mid-wipe reveals all bands on return. Manually positioned dividers stay put
+  unless the viewer needs more space to keep the handles reachable. **Clip details**
+  gives timing and resolution near the viewer on both desktop and phone.
+- [Region editing](../../src/director-masked-edit.ts) keeps mask preview and
+  saved radius consistent. A one-tap, 28-pixel-wide mark reopened at the same
+  coordinates. Undo, redo, frame seeking and reopening a draft were exercised.
+  No paid submission or generated edit was attempted.
+
+**Checks and scale**
+
+| Measurement | Before | Follow-up |
+|---|---:|---:|
+| Mountain Trail, longest startup task in each of three runs | 180, 176, 168 ms | 108, 107, 117 ms |
+| Idle editor and transport callbacks in a 1.102 s sample | 264 | 0 |
+| Cast images, median synchronous open through layout, three runs | 109 ms | 24 ms |
+| Cast images, option elements at open | 8,082 | 214 |
+| Home, active videos under Setup | 10 | 0 |
+| Main editor JS chunk, uncompressed Vite decimal kB | 489.05 | 465.97 |
+
+The startup comparison preceded the last Cut controls changes. It interleaved
+production builds at 1280 × 800 on the
+same 83-object, four-shot project. The base was served beside the patch from the
+same local server. The median longest main-thread task fell from 176 to 108 ms.
+First scene and thumbnail work can still exceed 50 ms on separate frames.
+The median sum of reported long-task durations was 176 ms on **both** builds.
+The result supports a shorter single stall, not less total startup CPU time.
+Earlier busy samples were much slower. Browser scheduling and cache state varied.
+
+In three home checks with visible saved media, the earlier build reported
+longest tasks of 4,562, 4,719 and 530 ms. No tasks over 50 ms were observed in
+three follow-up samples of about one second. Home content and media availability
+matter. Earlier idle, Cast and home samples were taken during implementation,
+before final copy, camera and layout refinements. Neither idle build drew a scene
+frame. The improvement there was removal of two callbacks on every display tick.
+
+The built-in browser ran a production client against scratch storage. Direct
+desktop checks used 1280 × 800. Same-origin viewport frames exercised widths from
+320 to 1920, including 568 × 320 landscape. A frame-by-frame check of selected
+object controls found no collisions in 24 size changes and 14 more with the shot
+monitor folded. A 1280 → 880 resize previously squeezed the stage to 210 px and
+clipped 100 px of tools. It held at 377 px on the repeat. The landscape menu
+returned to Projects and Back reopened the saved cut. Keyboard checks covered
+grouping, a focused monitor, dialog focus and retaining a Story selection on resize.
+A synthetic unload event tested draft warnings, not a native confirmation dialog.
+
+Local capture at 640 × 360 and 1280 × 720 produced three-second clips. A capture
+survived resizing across desktop, tablet and phone. After the source checks were
+tightened, **Review in Cut** showed blockout v5. Export v4 played to completion
+with zero reported drops. FFprobe found a single H.264 stream, 1280 × 720,
+72 frames at 24 fps. A separate repeated-shot edit played its three trims and
+exported 60 frames. Samples from the output matched the intended source clips.
+On the final Cut build, the repeated edit played from 0.50 s, 1.00 s and 3.00 s
+to the last trim at 3.75 s. A 5.00 s blockout and 4.71 s result stopped together
+at 4.71 s in Compare. Keyboard replay, seek, divider travel and eight viewport
+states included a 310 px wide player in phone landscape.
+
+**Open evidence.** Test physical touch, software keyboards, device controls,
+screen readers, browser zoom, actual context loss, long sessions, memory and
+cold starts elsewhere. No fresh install, public demo rebuild, full suite, real
+provider, paid workflow or release qualification was part of this follow-up.
+Next performance question: how much first-draw time belongs to shader compilation,
+scene construction and GPU readback? Profile before changing render quality.
 
 ### Source map and design ownership
 

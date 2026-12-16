@@ -32,6 +32,13 @@ export function installSheetHistory(active = () => true) {
 }
 // One sheet often replaces another in the same task (Scene → Object): only drop the entry once none is open.
 const unpush = () => setTimeout(() => { if (!stack.length && pushed) { pushed = false; ignorePops++; history.back(); } }, 0);
+/** Use the sheet's temporary entry for the destination. A pending history.back()
+ * would otherwise race the new page and cancel navigation on slower loads. */
+export function leaveSheet(url: string) {
+  if (!pushed) { location.assign(url); return; }
+  pushed = false;
+  location.replace(url);
+}
 const syncDock = () => document.body.classList.toggle('m-docked', stack.some(s => s.el.classList.contains('m-panel')));
 export function openSheet(o: Opts): Sheet {
   const modal = o.kind !== 'panel';
@@ -71,7 +78,11 @@ export function openSheet(o: Opts): Sheet {
   }
   stack.push(api); syncDock();
   if (!pushed) { pushed = true; history.pushState({ mSheet: 1 }, '', latest); }
-  requestAnimationFrame(() => { el.classList.add('m-open'); scrim?.classList.add('m-open'); if (modal) (el.querySelector('.m-sheet-body button, .m-sheet-body [href], .m-sheet-body input, .m-sheet-body select') as HTMLElement | null)?.focus({ preventScroll: true }); });
+  requestAnimationFrame(() => {
+    if (isClosed || !el.isConnected) return;
+    el.classList.add('m-open'); scrim?.classList.add('m-open');
+    if (modal && api === topSheet()) el.querySelector<HTMLElement>('.m-sheet-body :is(button, [href], input, select):not(:disabled)')?.focus({ preventScroll: true });
+  });
   dragToDetent(api, grab, head, body, o.kind === 'panel' && !docked());
   return api;
 }
@@ -126,6 +137,8 @@ export function confirmSheet(o: { title: string; body: string; confirm: string; 
 
 // 24-grid stroke icons (from the mockups' _icons.svg).
 const PATHS: Record<string, string> = {
+  setup: '<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
+  report: '<path d="M4 4h16v13h-9l-6 4v-4H4zM12 7v4m0 3h.01"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
   undo: '<path d="M9 7L5 11l4 4"/><path d="M5 11h9a5 5 0 0 1 0 10h-3"/>', redo: '<path d="M15 7l4 4-4 4"/><path d="M19 11h-9a5 5 0 0 0 0 10h3"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/>',

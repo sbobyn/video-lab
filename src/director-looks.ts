@@ -4,10 +4,11 @@
 import './director-looks.css';
 import { objectLooks, lookPrompt, lookViews, shotCast, handleOf, lookSource } from '../shared/director.mjs';
 import type { DirectorProject, Entity } from '../shared/director.mjs';
-import { api, h, shapeIcon, toast, announce, refocus } from './director-common';
+import { api, h, shapeIcon, toast, announce } from './director-common';
+import { preferences } from './director-preferences';
 import { expectedUsd, isFree, submitImage, suggestedCap } from './director-spend';
 
-type Preset = { id: string; title: string; backend: 'cloud' | 'local'; note: string };
+type Preset = { id: string; title: string; backend: 'cloud' | 'local'; note: string; pricing?: { usdPerImage?: number } };
 export type LooksCtx = {
   project(): DirectorProject;
   edit(ops: unknown[]): Promise<unknown>;
@@ -29,9 +30,14 @@ export function openLooksBoard(ctx: LooksCtx) {
   const views: Record<string, string> = {};
   let onlyMissing = false, busy = false, plan: Planned[] = [];
 
-  const casts = P().shots.map(s => shotCast(P(), s));
-  const shotsWith = (id: string) => P().shots.map((s, i) => ({ s, i })).filter(x => casts[x.i].some(c => c.entity.id === id));
-  const prominent = (id: string) => casts.some(c => c.some(x => x.entity.id === id && (x.lead || x.coverage >= 0.15)));
+  const appearances = new Map<string, number[]>(), prominent = new Set<string>();
+  P().shots.forEach((shot, i) => {
+    for (const { entity, lead, coverage } of shotCast(P(), shot)) {
+      const shots = appearances.get(entity.id) || [];
+      shots.push(i + 1); appearances.set(entity.id, shots);
+      if (lead || coverage >= 0.15) prominent.add(entity.id);
+    }
+  });
 
   // ---------- World & style ----------
   const world = h('textarea', { class: 'field', rows: 2, maxlength: 500, placeholder: 'Where and when: “a desert highway at golden hour, heat haze”' }, P().scene.environment.description || '');
@@ -42,36 +48,55 @@ export function openLooksBoard(ctx: LooksCtx) {
   // ---------- Toolbar ----------
   const presetSel = h('select', { class: 'field', 'aria-label': 'Image model' });
   const fillPresets = () => {
-    const list = ctx.refgen().presets, keep = [presetSel.value, localStorage.getItem('previs.looks.model'), 'flux-3'].find(id => id && list.some(p => p.id === id)) || list[0]?.id;
+    const list = ctx.refgen().presets, keep = [presetSel.value, preferences.getItem('previs.looks.model'), 'flux-3'].find(id => id && list.some(p => p.id === id)) || list[0]?.id;
     presetSel.replaceChildren(...list.map((p: any) => h('option', { value: p.id, selected: p.id === keep }, `${p.title}${p.backend === 'cloud' ? ' · Cloud' : ''}${p.pricing?.usdPerImage != null ? (p.pricing.usdPerImage ? ` · ≈ $${p.pricing.usdPerImage.toFixed(2)}/image` : ' · free') : ''}${p.maxRefs ? ` · up to ${p.maxRefs} refs` : ''}`)));
   };
-  presetSel.onchange = () => { localStorage.setItem('previs.looks.model', presetSel.value); syncToolbar(); };
+  presetSel.onchange = () => { preferences.setItem('previs.looks.model', presetSel.value); syncToolbar(); };
   const countSel = h('select', { class: 'field', 'aria-label': 'Images per object' }, ...[1, 2, 3, 4].map(n => h('option', { value: n, selected: n === 2 }, `${n} per object`)));
   countSel.onchange = () => syncToolbar();
-  const pickAll = h('input', { type: 'checkbox', 'aria-label': 'Select every object' });
+  const pickAll = h('input', { type: 'checkbox', 'aria-label': 'Select all visible objects' });
   const missingBox = h('input', { type: 'checkbox' });
   const quoteBtn = h('button', { class: 'btn camera', type: 'button' }, 'Generate');
-  const estLooks = () => { const p: any = ctx.refgen().presets.find(x => x.id === presetSel.value); if (p?.backend === 'local') return ' · free'; const usd = p?.pricing?.usdPerImage; const n = P().scene.entities.filter(e => picked.has(e.id) && !e.lookFrom).length; return usd != null && n ? ` · list ≈ $${(usd * n * Number(countSel.value)).toFixed(2)}` : ''; };
+  const search = h('input', { class: 'field lk-search', type: 'search', placeholder: 'Find name or type', 'aria-label': 'Filter cast by name or type' });
+  const selection = h('span', { class: 'muted lk-selection', 'aria-live': 'polite' });
   // Bulk: give every selected object the image of one object (e.g. all police cars → Police 1).
   const shareFrom = h('select', { class: 'field', 'aria-label': 'Use the image of' });
   const shareBtn = h('button', { class: 'btn', type: 'button', title: 'Selected objects reuse this object’s images and description' }, 'Use this image');
   shareBtn.onclick = async () => {
-    const id = shareFrom.value, ids = [...picked].filter(x => x !== id); if (!id || !ids.length) return;
-    try { await ctx.edit(ids.map(x => ({ op: 'update_entity', id: x, patch: { lookFrom: id } }))); toast(`${ids.length} object${ids.length === 1 ? '' : 's'} now use ${P().scene.entities.find(x => x.id === id)?.name}’s image`); picked.clear(); draw(); }
+    const id = shareFrom.value, ids = selected().map(e => e.id).filter(x => x !== id); if (!id || !ids.length) return;
+    try { await ctx.edit(ids.map(x => ({ op: 'update_entity', id: x, patch: { lookFrom: id } }))); toast(`${ids.length} object${ids.length === 1 ? '' : 's'} now use ${P().scene.entities.find(x => x.id === id)?.name}’s image`); for (const x of ids) picked.delete(x); draw(); }
     catch (err) { toast((err as Error).message, true); }
   };
   const grid = h('div', { class: 'lk-grid' });
   const batch = h('div', { class: 'lk-batch', hidden: true, role: 'region', 'aria-label': 'Quote', tabindex: -1 });
-  const shown = () => P().scene.entities.filter(e => !onlyMissing || !objectLooks(P(), e.id).length);
+  const shown = () => {
+    const query = search.value.trim().toLowerCase();
+    return P().scene.entities.filter(e => (!onlyMissing || !objectLooks(P(), e.id).length)
+      && (!query || `${e.name} @${handleOf(e.name)} ${e.kind}`.toLowerCase().includes(query)));
+  };
+  // A filter never expands a batch to include selected objects outside the visible list.
+  const selected = () => shown().filter(e => picked.has(e.id));
+  search.oninput = () => draw();
   shareFrom.onchange = () => syncToolbar();
   pickAll.onchange = () => { for (const e of shown()) pickAll.checked ? picked.add(e.id) : picked.delete(e.id); draw(); };
   missingBox.onchange = () => { onlyMissing = missingBox.checked; draw(); };
+
+  const sceneFields = h('section', { class: 'lk-style' },
+        h('label', {}, h('span', { class: 'eyebrow' }, 'World'), world),
+        h('label', {}, h('span', { class: 'eyebrow' }, 'Visual style'), style),
+        h('p', { class: 'note', style: 'margin:0;grid-column:1/-1' }, 'Used in every cast image and every shot prompt, so objects and shots share one world.'));
+  const toolbar = h('div', { class: 'lk-toolbar' },
+        h('label', { class: 'lk-check' }, pickAll, 'All visible'), h('label', { class: 'lk-check' }, missingBox, 'Without an image'),
+        search, selection,
+        h('span', { class: 'lk-share' }, shareFrom, shareBtn),
+        h('span', { style: 'flex:1' }),
+        h('label', { class: 'lk-field lk-model' }, 'Model', presetSel), h('label', { class: 'lk-field' }, countSel), quoteBtn);
 
   // ---------- Cards ----------
   function card(e: Entity) {
     const looks = objectLooks(P(), e.id), primary = looks[0], jobs = ctx.refgen().jobs.filter(j => j.entityId === e.id);
     const running = jobs.some(j => j.status === 'submitted');
-    const inShots = shotsWith(e.id);
+    const inShots = appearances.get(e.id) || [];
     const box = h('input', { type: 'checkbox', checked: picked.has(e.id), 'aria-label': `Select ${e.name}` });
     if (e.lookFrom) { box.title = 'Uses another object’s image — select it to share a different one'; }
     box.onchange = () => { box.checked ? picked.add(e.id) : picked.delete(e.id); syncToolbar(); el.classList.toggle('on', box.checked); };
@@ -79,8 +104,19 @@ export function openLooksBoard(ctx: LooksCtx) {
     notes.onchange = async () => { try { await ctx.edit([{ op: 'update_entity', id: e.id, patch: { notes: notes.value } }]); } catch {} };
     const vs = lookViews(e); views[e.id] ||= Object.keys(vs)[0];
     const src = lookSource(P(), e.id), shared = src && src.id !== e.id ? src : null;
-    const shareSel = h('select', { class: 'field', 'aria-label': `${e.name} image` }, h('option', { value: '' }, 'Own image'),
-      ...P().scene.entities.filter(x => x.id !== e.id && lookSource(P(), x.id)?.id !== e.id).sort((a, b) => (b.kind === e.kind ? 1 : 0) - (a.kind === e.kind ? 1 : 0) || a.name.localeCompare(b.name)).map(x => h('option', { value: x.id, selected: e.lookFrom === x.id }, `Same as ${x.name}`)));
+    // Materialize the choices on focus or before the native popup opens. Eager lists create
+    // nearly one option for every pair of objects, even if nobody uses the sharing menu.
+    const current = e.lookFrom && P().scene.entities.find(x => x.id === e.lookFrom);
+    const own = h('option', { value: '' }, 'Own image');
+    const sameAs = (x: Entity) => h('option', { value: x.id, selected: e.lookFrom === x.id }, `Same as ${x.name}`);
+    const shareSel = h('select', { class: 'field', 'aria-label': `${e.name} image` }, own, current ? sameAs(current) : null);
+    const choices = () => {
+      shareSel.onpointerdown = shareSel.onfocus = shareSel.onkeydown = null;
+      const others = P().scene.entities.filter(x => x.id !== e.id && lookSource(P(), x.id)?.id !== e.id)
+        .sort((a, b) => (b.kind === e.kind ? 1 : 0) - (a.kind === e.kind ? 1 : 0) || a.name.localeCompare(b.name));
+      shareSel.replaceChildren(own, ...others.map(sameAs));
+    };
+    shareSel.onpointerdown = shareSel.onfocus = shareSel.onkeydown = choices;
     shareSel.onchange = async () => { try { await ctx.edit([{ op: 'update_entity', id: e.id, patch: { lookFrom: shareSel.value || null } }]); picked.delete(e.id); draw(); } catch {} };
     const viewSel = h('select', { class: 'field', 'aria-label': `${e.name} view` }, ...Object.entries(vs).map(([k, label]) => h('option', { value: k, selected: k === views[e.id] }, label)));
     viewSel.onchange = () => { views[e.id] = viewSel.value; };
@@ -92,7 +128,7 @@ export function openLooksBoard(ctx: LooksCtx) {
         running ? h('span', { class: 'lk-run' }, 'Generating…') : null),
       h('div', { class: 'lk-body' },
         h('div', { class: 'lk-name' }, h('strong', { title: e.name }, e.name), h('span', { class: 'muted' }, `${e.kind} · @${handleOf(e.name)}`)),
-        h('div', { class: 'lk-shots' }, inShots.length ? `In shot ${inShots.map(x => String(x.i + 1).padStart(2, '0')).join(' · ')}` : 'Not seen by any shot camera'),
+        h('div', { class: 'lk-shots' }, inShots.length ? `In shot ${inShots.map(n => String(n).padStart(2, '0')).join(' · ')}` : 'Not seen by any shot camera'),
         notes, shareSel,
         h('div', { class: 'lk-row' }, shared ? h('span', { class: 'muted', style: 'flex:1;font-size:11.5px' }, 'Shared image · notes add to it') : viewSel, h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { dlg.close(); ctx.openObject(e.id); } }, 'Open'))));
     return el;
@@ -100,29 +136,39 @@ export function openLooksBoard(ctx: LooksCtx) {
   function syncToolbar() {
     const list = shown();
     pickAll.checked = list.length > 0 && list.every(e => picked.has(e.id)); pickAll.indeterminate = !pickAll.checked && list.some(e => picked.has(e.id));
-    quoteBtn.textContent = picked.size ? `Quote ${picked.size} image${picked.size === 1 ? '' : 's'}${estLooks()}` : 'Quote';
-    quoteBtn.disabled = busy || !picked.size;
+    const chosen = list.filter(e => picked.has(e.id));
+    const images = chosen.filter(e => !e.lookFrom).length * Number(countSel.value);
+    const preset = ctx.refgen().presets.find(x => x.id === presetSel.value);
+    const cost = preset?.pricing?.usdPerImage;
+    const estimate = cost == null ? '' : cost ? ` · ≈ $${(cost * images).toFixed(2)}` : ' · free';
+    selection.textContent = `${chosen.length} of ${list.length} selected${picked.size > chosen.length ? ' · visible only' : ''}`;
+    quoteBtn.textContent = images ? `Quote ${images} image${images === 1 ? '' : 's'}${estimate}` : 'Quote images';
+    quoteBtn.disabled = busy || !images || !preset;
     const keep = shareFrom.value;
-    shareFrom.replaceChildren(h('option', { value: '' }, 'Give selected the image of…'), ...P().scene.entities.filter(x => !x.lookFrom && objectLooks(P(), x.id).length).map(x => h('option', { value: x.id, selected: x.id === keep }, x.name)));
-    shareBtn.disabled = busy || !picked.size || !shareFrom.value;
+    const sources = P().scene.entities.filter(x => !x.lookFrom && objectLooks(P(), x.id).length);
+    shareFrom.replaceChildren(h('option', { value: '' }, 'Copy image from…'), ...sources.map(x => h('option', { value: x.id, selected: x.id === keep }, x.name)));
+    shareFrom.parentElement!.hidden = !sources.length;
+    shareBtn.disabled = busy || !shareFrom.value || !chosen.some(e => e.id !== shareFrom.value);
+    grid.inert = toolbar.inert = sceneFields.inert = busy;
   }
   function draw() {
     const ents = shown();
     // Subjects first, then environment pieces; inside each, objects the shots see come first.
-    const order = (e: Entity) => (e.kind === 'environment' ? 2 : 0) + (shotsWith(e.id).length ? 0 : 1);
-    grid.replaceChildren(...(ents.length ? [...ents].sort((a, b) => order(a) - order(b)).map(card) : [h('div', { class: 'empty-state', style: 'grid-column:1/-1' }, onlyMissing ? 'Every object has an image.' : 'Add objects to the scene first.')]));
+    const order = (e: Entity) => (e.kind === 'environment' ? 2 : 0) + (appearances.has(e.id) ? 0 : 1);
+    grid.replaceChildren(...(ents.length ? [...ents].sort((a, b) => order(a) - order(b)).map(card) : [h('div', { class: 'empty-state', style: 'grid-column:1/-1' }, search.value.trim() ? 'No matching objects. Try a different name or type.' : onlyMissing ? 'Every object has an image.' : 'Add objects to the scene first.')]));
     syncToolbar();
   }
 
   // ---------- Batch: prepare (quote) every selected object, show the quote, one approval, generate one at a time ----------
   quoteBtn.onclick = async () => {
+    if (busy) return;
     busy = true; syncToolbar();
     batch.hidden = false; batch.replaceChildren(h('p', { class: 'status-line' }, 'Preparing each object…'));
     plan = [];
     const presetId = presetSel.value, count = Number(countSel.value);
     // A cloud model with no key on the server: say so here instead of asking the server (which answers 400).
     const noKey = ctx.refgen().presets?.find(p => p.id === presetId)?.backend === 'cloud' && !ctx.refgen().cloudCredential;
-    for (const e of P().scene.entities.filter(x => picked.has(x.id))) {
+    for (const e of selected()) {
       if (e.lookFrom) { plan.push({ e, job: null, issue: `uses ${lookSource(P(), e.id)?.name}’s image` }); continue; }
       if (noKey) { plan.push({ e, job: null, issue: 'Add a Comfy Cloud key (COMFY_CLOUD_API_KEY in .env) to get quotes. Nothing was sent.' }); continue; }
       const view = views[e.id] || Object.keys(lookViews(e))[0];
@@ -131,9 +177,9 @@ export function openLooksBoard(ctx: LooksCtx) {
         plan.push({ e, job: r.job, issue: r.job.validation && !r.job.validation.compatible ? (r.job.validation.issues || []).map((i: any) => i.message).slice(0, 2).join('; ') : undefined });
       } catch (err) { plan.push({ e, job: null, issue: (err as Error).message }); }
     }
-    busy = false; await ctx.reloadRefgen(); draw();
+    await ctx.reloadRefgen(); busy = false; draw();
     // Nothing is sent yet: the quote table asks for approval of a total.
-    drawPlan(); refocus(batch);
+    drawPlan(); batch.focus();
   };
   function drawPlan() {
     // A request without an estimate is skipped, never sent under a guessed price.
@@ -144,11 +190,19 @@ export function openLooksBoard(ctx: LooksCtx) {
     const approve = h('input', { type: 'checkbox' });
     const cap = h('input', { class: 'field mono', type: 'number', min: 0, step: 0.01, value: suggestedCap(total).toFixed(2), style: 'width:84px', 'aria-label': 'Maximum USD for the batch' });
     const go = h('button', { class: 'btn camera', type: 'button', disabled: true }, `${free ? 'Generate' : 'Approve & generate'} ${ready.length}`);
-    approve.onchange = () => { go.disabled = blocked || !approve.checked || !ready.length; };
-    go.onclick = () => void run(ready, free ? 0 : Number(cap.value) || 0);
+    const sync = () => { go.disabled = blocked || !approve.checked || !ready.length || (!free && (!Number.isFinite(Number(cap.value)) || Number(cap.value) <= 0 || cap.validity?.valid === false)); };
+    approve.onchange = cap.oninput = sync;
+    const quoted = plan;
+    go.onclick = () => {
+      if (busy || quoted !== plan || batch.hidden) return;
+      sync();
+      if (go.disabled || (!free && !ctx.refgen().paidExecutionEnabled)) return;
+      go.disabled = true; plan = [];
+      void run(ready, free ? 0 : Number(cap.value) || 0);
+    };
     announce(ready.length ? `Quote ready for ${ready.length} object${ready.length === 1 ? '' : 's'}, ${free ? 'no charge' : `about $${total.toFixed(2)}`}. Nothing has been sent; approve to generate.` : 'Nothing to generate: every selected object was skipped.');
     batch.replaceChildren(
-      h('div', { class: 'lk-batch-head' }, h('strong', {}, 'Quote'), h('span', { class: 'muted' }, 'Nothing has been sent'), h('span', { style: 'flex:1' }), h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close quote', onclick: () => { batch.hidden = true; } }, '✕')),
+      h('div', { class: 'lk-batch-head' }, h('strong', {}, 'Quote'), h('span', { class: 'muted' }, 'Nothing has been sent'), h('span', { style: 'flex:1' }), h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close quote', onclick: () => { batch.hidden = true; plan = []; } }, '✕')),
       h('table', { class: 'lk-quote' }, h('tbody', {}, ...plan.map(x => h('tr', { class: x.issue || !x.job ? 'skip' : '' },
         h('td', {}, x.e.name), h('td', { class: 'muted' }, x.job ? `${x.job.count} × ${x.job.aspect}` : ''),
         h('td', { class: 'mono' }, x.job && !x.issue ? x.job.quote?.label || '' : ''), h('td', { class: x.issue ? 'muted' : 'ok' }, x.issue ? `Skipped · ${x.issue}` : 'Ready'))))),
@@ -162,6 +216,7 @@ export function openLooksBoard(ctx: LooksCtx) {
     const log = h('div', { class: 'lk-log', role: 'log', 'aria-label': 'Image generation progress' }), bound = { capUsd: cap, spentUsd: 0 }, free = list.every(x => isFree(x.job));
     batch.replaceChildren(h('div', { class: 'lk-batch-head' }, h('strong', {}, `Generating images for ${list.length} object${list.length === 1 ? '' : 's'}`)), log);
     const line = (t: string, cls = '') => { const l = h('div', { class: cls }, t); log.append(l); return l; };
+    let completed = 0;
     try {
       for (const x of list) {
         // Sent once under the approved total; a request whose estimate would pass it is not sent and stops the batch.
@@ -176,32 +231,39 @@ export function openLooksBoard(ctx: LooksCtx) {
           if (Date.now() - t0 > 10 * 60000) { l.textContent = `${x.e.name}: still running after 10 min — batch stopped (never retried)`; throw Error('stop'); }
         }
         l.className = job.status === 'completed' ? 'ok' : 'err'; l.textContent = `${x.e.name}: ${job.status}${job.message ? ` · ${job.message}` : ''}`;
-        await ctx.reloadRefgen(); draw();
         if (job.status !== 'completed') { line('Batch stopped. Nothing is retried automatically.', 'err'); break; }
+        completed++; picked.delete(x.e.id);
+        await ctx.reloadRefgen(); draw();
       }
-      line(free ? 'Done' : `Done · estimated spend ≈ $${bound.spentUsd.toFixed(2)} of $${cap.toFixed(2)} approved`, 'muted');
+      if (completed === list.length) line(free ? 'Done' : `Done · estimated spend ≈ $${bound.spentUsd.toFixed(2)} of $${cap.toFixed(2)} approved`, 'muted');
     } catch (err) { if ((err as Error).message !== 'stop') line((err as Error).message, 'err'); }
-    finally { busy = false; picked.clear(); await ctx.reloadRefgen(); draw(); toast('Cast images updated'); }
+    finally {
+      await ctx.reloadRefgen(); busy = false; draw();
+      if (completed === list.length) toast('Cast images updated');
+      else {
+        const msg = `Batch stopped · ${completed} of ${list.length} completed. Check job status before trying again.`;
+        line(msg, 'err'); toast(msg, true);
+      }
+    }
   }
 
   const dlg = h('dialog', { class: 'looks', id: 'looks-dialog', 'aria-labelledby': 'looks-title' },
-    h('div', { class: 'dialog-head' }, h('h2', { id: 'looks-title', title: P().title }, `Cast images · ${P().title}`), h('span', { class: 'muted', style: 'font-size:12px' }, 'Each object’s image is sent with every shot it appears in.'), h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
+    h('div', { class: 'dialog-head' }, h('h2', { id: 'looks-title', title: P().title }, `Cast images · ${P().title}`), h('span', { class: 'muted', style: 'font-size:12px' }, 'Share a look across objects and guide compatible models.'), h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
     h('div', { class: 'lk-body-wrap' },
-      h('section', { class: 'lk-style' },
-        h('label', {}, h('span', { class: 'eyebrow' }, 'World'), world),
-        h('label', {}, h('span', { class: 'eyebrow' }, 'Visual style'), style),
-        h('p', { class: 'note', style: 'margin:0;grid-column:1/-1' }, 'Used in every cast image and every shot prompt, so objects and shots share one world.')),
-      h('div', { class: 'lk-toolbar' },
-        h('label', { class: 'lk-check' }, pickAll, 'All'), h('label', { class: 'lk-check' }, missingBox, 'Without an image'),
-        h('span', { class: 'lk-share' }, shareFrom, shareBtn),
-        h('span', { style: 'flex:1' }),
-        h('label', { class: 'lk-field' }, 'Model', presetSel), h('label', { class: 'lk-field' }, countSel), quoteBtn),
-      batch, grid));
+      sceneFields, toolbar, batch, grid));
+  // A plan is a snapshot. Editing any input outside it requires a fresh review.
+  const invalidate = (event: Event) => {
+    if (plan.length && !busy && !batch.contains(event.target as Node)) {
+      plan = []; batch.hidden = true; batch.replaceChildren();
+    }
+  };
+  dlg.addEventListener('input', invalidate, true);
+  dlg.addEventListener('change', invalidate, true);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg); dlg.showModal();
-  fillPresets(); draw();
+  fillPresets();
   // Default selection: objects that are prominent in some shot and have no look yet.
-  for (const e of P().scene.entities) if (!e.lookFrom && !objectLooks(P(), e.id).length && prominent(e.id) && e.kind !== 'environment') picked.add(e.id);
+  for (const e of P().scene.entities) if (!e.lookFrom && !objectLooks(P(), e.id).length && prominent.has(e.id) && e.kind !== 'environment') picked.add(e.id);
   draw();
   return { refresh: () => { if (!busy && dlg.open && !dlg.contains(document.activeElement)) draw(); } };
 }

@@ -1,10 +1,10 @@
 /* video-lab — Setup (home dialog and /setup.html). Tokens from director.css. */
-.setup { display: flex; flex-direction: column; gap: 22px; }
+.setup { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 22px; }
 .setup h3 { margin: 0 0 10px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--ink-3); }
 .setup .note { margin: 8px 0 0; }
 .setup code { font-family: var(--mono); font-size: var(--fs-xs); color: var(--ink-2); word-break: break-all; }
 .setup-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.setup-checks li { display: grid; grid-template-columns: 16px 1fr; gap: 8px; font-size: var(--fs-sm); }
+.setup-checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; font-size: var(--fs-sm); }
 .setup-checks li b { font-weight: 550; color: var(--ink); margin-right: 6px; }
 .setup-checks li small { color: var(--ink-3); font-size: var(--fs-xs); }
 .setup-checks .mk { font-weight: 700; color: var(--ink-3); }
@@ -30,8 +30,8 @@
 .setup-theme label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; }
 .setup-theme input { accent-color: var(--accent); margin: 0; }
 .setup-theme .note { flex-basis: 100%; margin: 0; }
-dialog.setup-dialog { width: min(720px, 94vw); max-height: 90vh; }
-dialog.setup-dialog .dialog-body { overflow-y: auto; max-height: calc(90vh - 64px); }
+dialog.setup-dialog { width: min(720px, 94vw); max-height: 90dvh; }
+dialog.setup-dialog .dialog-body { position: relative; overflow-y: auto; max-height: calc(90dvh - 64px); overscroll-behavior: contain; }
 /* Standalone /setup.html */
 .setup-page { min-height: 100%; }
 .setup-page > header { display: flex; align-items: center; gap: 16px; height: 56px; padding: 0 max(28px, calc((100% - 760px) / 2)); }
@@ -42,3 +42,21 @@ dialog.setup-dialog .dialog-body { overflow-y: auto; max-height: calc(90vh - 64p
 .setup-page h1 { margin: 0 0 22px; font-family: var(--serif); font-weight: 500; font-size: 34px; letter-spacing: -.02em; }
 .setup-foot { border-top: 1px solid var(--line); padding-top: 12px; }
 .setup-report { border: 0; background: none; padding: 0; color: var(--ink); font: inherit; text-decoration: underline; cursor: pointer; }
+
+@media (max-width: 580px) {
+  .setup-page > header { padding-inline: 16px; gap: 10px; }
+  .setup-page > main { width: calc(100% - 32px); }
+  dialog.setup-dialog .dialog-head { padding: 9px 14px; }
+  dialog.setup-dialog .dialog-head .btn { width: 44px; height: 44px; }
+  dialog.setup-dialog .dialog-body { padding: 14px; }
+  .setup-theme { min-width: 0; gap: 0 12px; }
+  .setup-theme label { min-height: 44px; }
+  .setup-checks, .setup-opt { grid-template-columns: minmax(0, 1fr); }
+  .setup .setup-opt dt { justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+  .setup :is(.setup-env, .setup-can) tbody { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .setup :is(.setup-env, .setup-can) tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 10px 0; gap: 4px 10px; border-bottom: 1px solid var(--line); }
+  .setup :is(.setup-env, .setup-can) :is(th, td) { border: 0; padding: 0; width: auto; white-space: normal; }
+  .setup .setup-env :is(th, td), .setup .setup-can td:first-of-type { grid-column: 1 / -1; }
+  .setup .setup-can td:last-child { grid-column: 2; grid-row: 1; }
+  .setup .setup-can thead { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

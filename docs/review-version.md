@@ -1,5 +1,13 @@
 # Review versions
 
+## Workspace follow-up — 2026-12-15
+
+The [current workflow and performance checks](design/experience-review.md#workspace-follow-up)
+use `fix/ste-3088-workflow-and-loading` from `91f1446e23f819724198d7409556a7cb8d6a6cc4`.
+The package label stays `0.1.0-review.20261106.2`. Use the Git commit to identify
+the workspace. The [first-use guide](first-use.md) describes local camera capture,
+version review and export on this source. The archived packages are unchanged.
+
 ## Experience review candidate — 2026-12-15
 
 Source base `db79fbf269453550080d91b3b7c1cf4d9dc9632b`, topic

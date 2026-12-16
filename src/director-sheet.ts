@@ -10,6 +10,7 @@ import { setsFor, setDef, planSlots, slotAspect, slotLayout, viewPrompt, editVie
 import type { Sheet, SheetSlot, SheetAttempt, PlannedSlot } from '../shared/sheet-presets.mjs';
 import { KIND_COLORS } from '../shared/prompt.mjs';
 import { api, h, toast, announce } from './director-common';
+import { preferences } from './director-preferences';
 import { estimateBreakdown } from '../shared/tiers.mjs';
 import { submitImage, suggestedCap } from './director-spend';
 import type { SpendBound } from './director-spend';
@@ -59,7 +60,7 @@ const jobOf = (requestId: string | null) => (requestId ? ctx.refgen().jobs.find(
 
 function uiFor(e: Entity): Ui {
   const sets = setsFor(e.kind);
-  const u = uis[e.id] ||= { mode: e.sheets?.length ? 'sheet' : 'plan', sheetId: e.sheets?.[e.sheets.length - 1]?.id ?? null, setId: sets[0].id, options: { ...(sets[0].options || {}) }, presetId: localStorage.getItem('previs.sheet.model') || 'flux-2-pro', focus: null, retry: '', edit: '' };
+  const u = uis[e.id] ||= { mode: e.sheets?.length ? 'sheet' : 'plan', sheetId: e.sheets?.[e.sheets.length - 1]?.id ?? null, setId: sets[0].id, options: { ...(sets[0].options || {}) }, presetId: preferences.getItem('previs.sheet.model') || 'flux-2-pro', focus: null, retry: '', edit: '' };
   if (!sets.some(s => s.id === u.setId)) { u.setId = sets[0].id; u.options = { ...(sets[0].options || {}) }; }
   if (u.mode === 'sheet' && !e.sheets?.some(s => s.id === u.sheetId)) { u.sheetId = e.sheets?.[e.sheets.length - 1]?.id ?? null; if (!u.sheetId) u.mode = 'plan'; }
   const models = imagePresets();
@@ -315,7 +316,7 @@ function identityRow(e: Entity) {
 function modelPicker(u: Ui, onChange: () => void) {
   const models = imagePresets();
   const sel = h('select', { class: 'field', 'aria-label': 'Image model' }, ...(models.length ? models.map(p => h('option', { value: p.id, selected: p.id === u.presetId }, `${p.title.replace(' (BFL)', '')}${p.pricing?.usdPerImage != null ? ` · ≈ ${money(p.pricing.usdPerImage)}/image` : ''}`)) : [h('option', { value: '' }, 'Loading models…')]));
-  sel.onchange = () => { u.presetId = sel.value; localStorage.setItem('previs.sheet.model', sel.value); onChange(); };
+  sel.onchange = () => { u.presetId = sel.value; preferences.setItem('previs.sheet.model', sel.value); onChange(); };
   return sel;
 }
 

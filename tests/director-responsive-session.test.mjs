@@ -108,3 +108,22 @@ test('desktop pointers bypass mobile gestures; leaving mobile cancels a pending 
   enabled = false; controls.cancel(); up({ ...pointer, type: 'pointerup' });
   assert.equal(pending.size, 0); assert.equal(commits, 0);
 });
+
+test('segmented controls visit enabled buttons, focus before a redraw and consume only travel keys', () => {
+  const actions = [];
+  const buttons = [0, 1, 2].map(n => ({ focus: () => actions.push('focus ' + n), click: () => actions.push('click ' + n) }));
+  const press = (key, target) => core.groupKey({ key, target, currentTarget: { querySelectorAll: selector => {
+    assert.equal(selector, 'button:not(:disabled)'); return buttons;
+  } }, preventDefault: () => actions.push('handled'), stopPropagation() {} });
+  press('Enter', buttons[1]); press('ArrowRight', {}); assert.deepEqual(actions, []);
+  press('ArrowRight', buttons[2]); press('End', buttons[0]);
+  assert.deepEqual(actions, ['handled', 'focus 0', 'click 0', 'handled', 'focus 2', 'click 2']);
+});
+
+test('compact label priority keeps selection ahead of closer props and filters unselected scenery', () => {
+  const items = ['prop', 'prop', 'character', 'environment', 'environment', 'vehicle'].map((kind, i) => ({
+    kind, id: String(i), selected: i === 4, size: -i,
+  }));
+  assert.deepEqual(Array.from(core.pickLabels(items, 4)), ['4', '2', '5', '0']);
+  assert.deepEqual(Array.from(core.pickLabels(items, 8)), ['4', '2', '5', '0', '1']);
+});

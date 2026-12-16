@@ -34,6 +34,11 @@ test('the top bar offers one primary action per step and follows what the shot h
   assert.equal(core.stepAction('shoot', { ...f, keyFrames: 'start', hasStart: true }).label, 'Generate video');
   assert.equal(core.stepAction('shoot', { ...f, keyFrames: 'start+end', hasStart: true }).at, 'end');
   assert.equal(core.stepAction('shoot', { ...f, keyFrames: 'start+end', hasStart: true, hasEnd: true }).kind, 'video');
+  const local = { ...f, keyFrames: 'start+end' };
+  assert.equal(core.stepAction('shoot', { ...local, localStep: 'make' }).kind, 'capture', 'a provider-free project can start without stills');
+  assert.equal(core.stepAction('shoot', { ...local, localStep: 'remake' }).label, 'Remake blockout');
+  assert.equal(core.stepAction('shoot', { ...local, localStep: 'review' }).label, 'Review in Cut');
+  assert.equal(core.stepAction('cut', { ...local, localStep: 'review' }).kind, 'export');
   assert.equal(core.stepAction('cut', f).label, 'Export film');
   const blocked = core.stepAction('cut', { ...f, exportOk: false, exportReason: 'Make a blockout for every shot in the cut first (1 missing)' });
   assert.equal(blocked.disabled, true); assert.match(blocked.title, /1 missing/);
@@ -43,7 +48,7 @@ test('the top bar offers one primary action per step and follows what the shot h
 test('the status strip names the step’s state, with a short form for narrow windows', () => {
   const s = shot([frame('a', 'key frame start')], { render: { previsShotId: 'x' } });
   const p = { scene: { entities: [{ shape: 'person' }, { shape: 'group' }] }, shots: [s], assets: [{ kind: 'workflow-result', shotId: 's1' }] };
-  assert.deepEqual(plain(core.stepStatus('build', p, s, { stale: false, videos: 0, castNeed: 1, castTotal: 3 })), { parts: ['1 object', '1 of 3 cast need images'], short: '1 need images' });
+  assert.deepEqual(plain(core.stepStatus('build', p, s, { stale: false, videos: 0, castNeed: 1, castTotal: 3 })), { parts: ['1 object', '1 of 3 missing cast images'], short: '1 image missing' });
   assert.deepEqual(plain(core.stepStatus('shoot', p, s, { stale: true, videos: 1, castNeed: 0, castTotal: 0 })), { parts: ['Shot 01', 'blockout changed', '1 still', '1 video'], short: 'blockout changed' });
   assert.deepEqual(plain(core.stepStatus('cut', p, s, { stale: false, videos: 1, castNeed: 0, castTotal: 0 }).short), '1/1 video');
   assert.deepEqual(plain(core.keyFrameSlots({ id: 'ltx-25-flf-v1', task: 'first-frame', inputs: { lastFrame: {} } })), ['start', 'end']);

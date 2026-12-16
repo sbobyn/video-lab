@@ -72,10 +72,10 @@ test('keyboard only: starter → camera → Generate video → quote, with no fo
     assert.equal(await dialogs(page), 0, 'Escape closes it');
     assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('act-go')), true, 'focus returns to the opener');
 
-    // Quote on the shot whose stills are still current (the second): Generate ▸ makes the blockout if needed, then quotes.
+    // Quote on the shot whose stills are still current (the second): Make & quote captures the blockout first when needed.
     await page.locator('.shot').nth(1).focus(); await page.keyboard.press('Enter');
     await opener.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('dialog[open]');
-    await tabUntil(page, f => f.text.includes('Generate ▸'), { max: 20 });
+    await tabUntil(page, f => /Make & quote|Review quote/.test(f.text), { max: 20 });
     await page.keyboard.press('Enter');
     await page.waitForSelector('dialog[open] .prompt-box[aria-label="Quote to review"]', { timeout: 60_000 });
     await said(page, /Quote ready: /);
