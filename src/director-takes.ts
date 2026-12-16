@@ -4,7 +4,9 @@
 // cost, inputs and grades (shared/takes.mjs). Picking a winner is one undoable edit; no take is ever removed.
 import './director-takes.css';
 import type { DirectorProject, Shot, Asset } from '../shared/director.mjs';
-import { api, h, toast } from './director-common';
+import { api, h, toast, videoPreviews } from './director-common';
+import { groupKey } from './director-mobile-core';
+import { preferences } from './director-preferences';
 import { shotTakes, winnerOps, blockoutClips, takeDifferences } from '../shared/takes.mjs';
 import type { Take, VideoTake, StillTake, TakeOptions, Grade, TakeGrades } from '../shared/takes.mjs';
 import { CAMERA_SOURCE_LABELS } from '../shared/camera-source.mjs';
@@ -26,36 +28,43 @@ const no = (p: DirectorProject, s: Shot) => String(p.shots.indexOf(s) + 1).padSt
 const DIRECTION_USD = GRADER_PRICES.gemini; // one direction check books one grader charge (server/previs/take-grade.mjs)
 
 /** Receipts, ledger and image prices for the labels; each is optional (a failed read only drops detail). */
-async function loadExtras(projectId: string): Promise<TakeOptions> {
+type TakeExtras = TakeOptions & { paid?: boolean; cloud?: boolean };
+const directionPending = new Set<string>();
+
+async function loadExtras(projectId: string): Promise<TakeExtras> {
   const [gen, budget, refgen] = await Promise.all([
     api('generation').catch(() => ({ jobs: [] })),
     api(`budget?projectId=${encodeURIComponent(projectId)}`).catch(() => ({ reservations: [] })),
     api(`director/refgen?projectId=${encodeURIComponent(projectId)}`).catch(() => ({ jobs: [], presets: [] })),
   ]);
   return {
-    jobs: gen.jobs || [], stillJobs: refgen.jobs || [],
+    jobs: gen.jobs || [], stillJobs: refgen.jobs || [], paid: gen.paidExecutionEnabled, cloud: refgen.cloudCredential,
     ledger: Object.fromEntries((budget.reservations || []).map((r: { id: string }) => [r.id, r])),
     prices: Object.fromEntries((refgen.presets || []).map((x: { id: string; pricing?: { usdPerImage?: number } }) => [x.id, x.pricing?.usdPerImage ?? null])),
   };
 }
 
 export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'video' | 'still') {
-  document.getElementById('takes-dialog')?.remove();
+  document.querySelector<HTMLDialogElement>('#takes-dialog[open]')?.close();
   const P = () => ctx.project(), shot = () => P().shots.find(s => s.id === shotId) || null;
   if (!shot()) return;
-  let extras: TakeOptions = {};
+  let extras: TakeExtras = {};
   // Direction checks run here land on the project at the server; until the workspace's next poll brings them in, overlay them.
   const checks = new Map<string, unknown>();
   const withChecks = (p: DirectorProject): DirectorProject => (checks.size ? { ...p, assets: (p.assets || []).map(a => (checks.has(a.id) && !a.checks?.direction ? { ...a, checks: { ...(a.checks || {}), direction: checks.get(a.id) as any } } : a)) } : p);
+  // A shot-level winner change would also clear trims and overrides on each duplicate clip.
+  const repeated = () => (P().edit?.clips || []).filter(c => c.shotId === shotId).length > 1;
+  const repeatNote = 'Several clips use this shot. Their individual trims and versions are preserved.';
   const data = () => shotTakes(withChecks(P()), shot()!, extras);
   let kind: 'video' | 'still' = initial || (data().videos.length || !data().stills.length ? 'video' : 'still');
   let picked: string[] = defaultPicks(data().videos), moment = data().stills.find(m => m.key === '0.00')?.key || data().stills[0]?.key || '';
   let stillPicked: string[] = defaultPicks(data().stills.find(m => m.key === moment)?.takes || []);
-  let showRef = localStorage.getItem('previs.takes.ref') !== '0', onlyDiff = false;
+  let showRef = preferences.getItem('previs.takes.ref') !== '0', onlyDiff = false;
 
   // ---------- Shared clock ----------
   type Lane = { id: string; video: HTMLVideoElement | null; duration: number | null; ended: HTMLElement };
   let lanes: Lane[] = [], t = 0, playing = false, raf = 0, startedAt = 0, rate = 1, loop = false;
+  const previews = videoPreviews();
   const mediaCache = new Map<string, HTMLVideoElement | HTMLImageElement>();
   const longest = () => Math.max(0, ...lanes.map(l => (l.video && Number.isFinite(l.video.duration) ? l.video.duration : l.duration || 0)));
   const playBtn = h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Play all lanes' }, '▶ Play');
@@ -66,10 +75,13 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   const speed = h('select', { class: 'field sm tk-speed', 'aria-label': 'Playback speed' }, ...[1, 0.5, 0.25].map(r => h('option', { value: String(r) }, `${r}×`)));
   const loopBox = h('input', { type: 'checkbox' });
   const transport = h('div', { class: 'tk-transport', role: 'group', 'aria-label': 'Playback, all lanes together' }, back, playBtn, fwd, scrub, clock, speed, h('label', { class: 'tk-check' }, loopBox, 'Loop'));
+  let lastClock = '';
   const paintClock = () => {
     const end = longest(); scrub.max = String(end || 1); scrub.value = String(Math.min(t, end));
-    clock.textContent = timecode(t); scrub.setAttribute('aria-valuetext', `${timecode(t)} of ${end.toFixed(2)} s`);
-    playBtn.textContent = playing ? '❚❚ Pause' : '▶ Play'; playBtn.setAttribute('aria-label', playing ? 'Pause all lanes' : 'Play all lanes');
+    const label = timecode(t), position = `${label} of ${end.toFixed(2)} s`;
+    if (position !== lastClock) { lastClock = position; clock.textContent = label; scrub.setAttribute('aria-valuetext', position); }
+    const name = playing ? 'Pause all lanes' : 'Play all lanes';
+    if (playBtn.getAttribute('aria-label') !== name) { playBtn.textContent = playing ? '❚❚ Pause' : '▶ Play'; playBtn.setAttribute('aria-label', name); }
   };
   /** Put every lane at shared time t: a shorter lane holds its last frame and says it ended. */
   function seekAll(time: number, tolerance = 0.5 / FPS) {
@@ -86,6 +98,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   }
   function tick(now: number) {
     if (!playing) return;
+    if (!dlg.open || document.hidden) { pause(); return; }
     let next = ((now - startedAt) / 1000) * rate;
     const end = longest();
     if (end && next >= end) {
@@ -111,7 +124,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   loopBox.onchange = () => { loop = loopBox.checked; };
 
   // ---------- Layout ----------
-  const kindSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Compare' });
+  const kindSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Compare', onkeydown: groupKey });
   const clearBtn = h('button', { class: 'btn ghost sm', type: 'button', title: 'No winner: the cut plays the newest take again' }, 'Clear winner');
   const close = h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close takes' }, '✕');
   const picker = h('div', { class: 'tk-picker' });
@@ -120,11 +133,18 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   const status = h('p', { class: 'tk-status note', role: 'status' });
   const title = h('h2', { id: 'takes-title' });
   const dlg = h('dialog', { class: 'takes', id: 'takes-dialog', 'aria-labelledby': 'takes-title' },
-    h('div', { class: 'dialog-head' }, title, kindSeg, clearBtn, close),
-    h('div', { class: 'tk-body' }, picker, tools, transport, lanesEl, status,
+    h('div', { class: 'dialog-head' }, title, close),
+    h('div', { class: 'tk-body' }, h('div', { class: 'tk-choices' }, kindSeg, clearBtn), picker, tools, transport, lanesEl, status,
       h('p', { class: 'note tk-foot' }, 'Every take is kept. The winner is what the Cut and film export play, and a newer take never replaces it. Grades say only what was measured: layout from the paid still grader, direction from the paid direction check (which way the subject faces and travels against the blockout, on request), timing from frame counts against the blockout; nothing judges identity yet.')));
   close.onclick = () => dlg.close();
-  dlg.addEventListener('close', () => { pause(); for (const m of mediaCache.values()) if (m instanceof HTMLVideoElement) { m.removeAttribute('src'); m.load(); } dlg.remove(); });
+  const hidden = () => { if (document.hidden) pause(); };
+  document.addEventListener('visibilitychange', hidden);
+  dlg.addEventListener('close', () => {
+    document.removeEventListener('visibilitychange', hidden);
+    pause(); previews.release();
+    for (const m of mediaCache.values()) if (m instanceof HTMLVideoElement) { m.removeAttribute('src'); m.load(); }
+    dlg.remove();
+  }, { once: true });
   dlg.addEventListener('keydown', ev => {
     const el = ev.target as HTMLElement;
     if (kind !== 'video' || el.closest('select, textarea, summary, input:not([type="range"])')) return;
@@ -136,6 +156,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   async function pickWinner(tk: Take) {
     const s = shot()!;
     if (tk.kind === 'video') {
+      if (repeated()) { say(repeatNote); return; }
       const { redo, undo, inCut } = winnerOps(P(), s, tk.id);
       if (await ctx.runEntry({ label: `Winner: shot ${no(P(), s)} ${tk.label}`, redo, undo }) === false) return;
       say(`${tk.label} · ${tk.model} is the winner.${inCut ? ' The cut plays it.' : ' This shot is left out of the cut.'}`);
@@ -154,6 +175,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     draw();
   }
   clearBtn.onclick = async () => {
+    if (repeated()) { say(repeatNote); return; }
     const s = shot()!, { redo, undo } = winnerOps(P(), s, null);
     if (await ctx.runEntry({ label: `Clear winner · shot ${no(P(), s)}`, redo, undo }) === false) return;
     say('No winner: the cut plays the newest take.'); draw();
@@ -173,20 +195,38 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     // Video takes: which way the subject faces and travels against the blockout (paid check, run on request).
     if (tk.kind === 'video') {
       const x = directionText(g.direction);
-      const run = g.direction?.status === 'checked' ? null : h('button', { class: 'btn sm tk-dircheck', type: 'button', title: g.direction?.note || '', 'aria-label': `Check direction: ${tk.label}` }, `Check direction · $${DIRECTION_USD.toFixed(2)}`);
-      if (run) run.onclick = () => void checkDirection(tk as VideoTake, run);
-      items.push(h('li', { class: `tone-${x.tone} tk-dir` }, h('span', { class: 'tk-gname' }, 'Direction'), h('b', {}, x.value), x.tone !== 'none' ? h('small', {}, x.detail) : null, run));
+      const pending = directionPending.has(tk.id);
+      const run = h('button', { class: 'btn sm tk-dircheck', type: 'button', disabled: pending,
+        'aria-label': `Approve direction check for ${tk.label} · $${DIRECTION_USD.toFixed(2)}` },
+        pending ? 'Checking…' : `Send frames · $${DIRECTION_USD.toFixed(2)}`);
+      const off = !extras.paid || !extras.cloud;
+      if (!off) run.onclick = () => void checkDirection(tk as VideoTake, run);
+      const review = g.direction?.status === 'checked' ? null : h('details', { class: 'tk-check' },
+        h('summary', {}, `Check direction · $${DIRECTION_USD.toFixed(2)}`),
+        h('p', {}, 'Sends four sampled frames to Gemini on Comfy Cloud to compare facing and movement. May also send blockout frames. An inconclusive check can cost money.'),
+        off ? h('p', { class: 'muted' }, 'Requires a Cloud key, paid generation and the Gemini match grader. Check Setup.') : run);
+      items.push(h('li', { class: `tone-${x.tone} tk-dir` }, h('span', { class: 'tk-gname' }, 'Direction'), h('b', {}, x.value), x.tone !== 'none' ? h('small', {}, x.detail) : null, review));
     }
     return h('ul', { class: 'tk-grades', 'aria-label': 'Grades' }, ...items);
   }
   /** Run the paid direction check on one take, then redraw with its result and the ledger's amount. */
   async function checkDirection(tk: VideoTake, btn: HTMLButtonElement) {
+    if (!dlg.open || btn.disabled || !btn.isConnected || directionPending.has(tk.id) || !extras.paid || !extras.cloud) return;
+    directionPending.add(tk.id);
     btn.disabled = true; btn.textContent = 'Checking…'; say(`Checking ${tk.label}’s direction against the blockout…`);
     try {
       const r = await api('director/grade-take', { projectId: P().id, assetId: tk.id, maxCostUsd: DIRECTION_USD });
-      checks.set(tk.id, r.check); extras = await loadExtras(P().id);
+      checks.set(tk.id, r.check);
+      if (!dlg.open) return;
+      extras = await loadExtras(P().id);
+      if (!dlg.open) return;
       say(`${tk.label} direction: ${r.check.verdict}. ${r.check.why} (check ${r.cost.status === 'billed' ? '' : '≈ '}$${r.cost.usd.toFixed(3)})`); draw();
-    } catch (e) { btn.disabled = false; btn.textContent = `Check direction · $${DIRECTION_USD.toFixed(2)}`; say(''); toast((e as Error).message); }
+    } catch (e) {
+      if (dlg.open) {
+        btn.textContent = 'Check Jobs';
+        say(`${(e as Error).message} · Check the result and budget before requesting another check.`);
+      }
+    } finally { directionPending.delete(tk.id); }
   }
   function fact(label: string, value: Node | string, key?: string, diffs?: Set<string>) {
     const differs = !!key && !!diffs?.has(key);
@@ -207,6 +247,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     // The accessible name starts with the visible words (WCAG 2.5.3), then says which take.
     const winText = tk.winner ? (isVideo ? 'Winner' : 'In use') : isVideo ? 'Mark winner' : 'Use this still';
     const win = h('button', { class: `btn sm tk-win${tk.winner ? ' on' : ''}`, type: 'button', 'aria-pressed': String(tk.winner), disabled: tk.winner, 'aria-label': `${winText}: ${name}` }, tk.winner ? `★ ${winText}` : winText);
+    if (isVideo && repeated()) { win.disabled = true; win.title = repeatNote; }
     win.onclick = () => void pickWinner(tk);
     // What made this take and whether it is current (shared/regen.mjs); a pin accepts it as it is.
     const rec = isVideo ? P().assets?.find(a => a.id === tk.id) : s.references.find(r => r.id === tk.id);
@@ -217,18 +258,18 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     if (verdict?.state === 'stale' && !tk.stale) badges.push(h('span', { class: 'tk-badge warn', title: staleText(verdict) }, 'Inputs changed'));
     // Fixed-mask region edit: one take ID from this lane (not comparison checkboxes). Experimental / eligibility-gated.
     const assetRec = isVideo ? P().assets?.find(a => a.id === tk.id) : null;
-    const canEdit = isVideo && maskedEditEligibility(assetRec || {
-      kind: 'workflow-result', mime: 'video/mp4',
-      width: v.media.width, height: v.media.height, fps: v.media.fps, frameCount: v.media.frames, duration: v.media.duration,
-    } as Asset).ok;
+    const canEdit = isVideo && !!assetRec?.sha256 && !assetRec.source?.maskedEdit && maskedEditEligibility(assetRec).ok;
     // Saved drafts/receipts this browser remembers for this exact take; the dialog lists them to reopen.
     const savedEdits = canEdit ? savedMaskedEditReceipts(browserStorage(), { projectId: P().id, shotId: s.id, sourceAssetId: tk.id, sourceSha256: assetRec?.sha256 }).length : 0;
     const editBtn = canEdit ? h('button', {
       class: 'btn sm tk-edit-open', type: 'button',
       'aria-label': `Edit region${savedEdits ? ` (${savedEdits} saved)` : ''}: ${name}`,
-      title: 'Paint a fixed screen region and generate a Cloud crop edit. Original and cut stay unchanged.',
+      title: 'Save a fixed region as a local draft. Cloud generation needs separate approval.',
     }, savedEdits ? `Edit region · ${savedEdits} saved…` : 'Edit region…') : null;
-    if (editBtn) editBtn.onclick = () => void openMaskedEdit({ project: P, assetUrl: ctx.assetUrl, focusReturn: editBtn }, s.id, v);
+    if (editBtn) editBtn.onclick = () => {
+      pause();
+      void openMaskedEdit({ project: P, assetUrl: ctx.assetUrl, focusReturn: editBtn, canSubmitCloud: () => !!(extras.paid && extras.cloud) }, s.id, v);
+    };
     return h('section', { class: 'tk-lane', 'aria-label': name },
       h('div', { class: 'tk-media' }, media, h('span', { class: 'tk-tag' }, tk.label), ended),
       h('div', { class: 'tk-card' },
@@ -269,10 +310,16 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
   // ---------- Draw ----------
   function draw() {
     const p = P(), s = shot(); if (!s) { dlg.close(); return; }
+    const focused = document.activeElement;
+    const kindFocus = kindSeg.contains(focused), momentFocus = !!focused?.closest('.tk-moments');
+    const selectedPick = focused?.closest<HTMLElement>('.tk-pick')?.dataset.take;
+    const scroll = picker.querySelector('.tk-pool')?.scrollLeft || 0;
     const d = data();
     title.textContent = `Takes · Shot ${no(p, s)} · ${s.title}`;
-    kindSeg.replaceChildren(...(['video', 'still'] as const).map(k => h('button', { type: 'button', role: 'radio', 'aria-checked': String(kind === k), class: kind === k ? 'on' : '', onclick: () => { if (kind !== k) { pause(); kind = k; t = 0; say(''); draw(); dlg.querySelector('.tk-body')!.scrollTop = 0; } } }, k === 'video' ? `Videos · ${d.videos.length}` : `Stills · ${d.stills.reduce((n, m) => n + m.takes.length, 0)}`)));
-    clearBtn.hidden = kind !== 'video' || !d.winner.video;
+    title.title = title.textContent;
+    kindSeg.replaceChildren(...(['video', 'still'] as const).map(k => h('button', { type: 'button', role: 'radio', tabindex: kind === k ? 0 : -1, 'aria-checked': String(kind === k), class: kind === k ? 'on' : '', onclick: () => { if (kind !== k) { pause(); kind = k; t = 0; say(''); draw(); dlg.querySelector('.tk-body')!.scrollTop = 0; } } }, k === 'video' ? `Videos · ${d.videos.length}` : `Stills · ${d.stills.reduce((n, m) => n + m.takes.length, 0)}`)));
+    clearBtn.hidden = kind !== 'video' || !d.winner.video || repeated();
+    if (kind === 'video' && repeated() && !status.textContent) say(repeatNote);
     transport.hidden = kind !== 'video';
     pause(); lanes = [];
     // The picker: every take of this kind (stills: of the chosen moment), ticked ones become lanes.
@@ -280,14 +327,18 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     const sel = kind === 'video' ? picked : stillPicked;
     const setSel = (next: string[]) => { if (kind === 'video') picked = next; else stillPicked = next; draw(); };
     const live = sel.filter(id => pool.some(x => x.id === id));
-    const moments = kind === 'still' && d.stills.length > 1 ? h('div', { class: 'seg tk-moments', role: 'radiogroup', 'aria-label': 'Moment' }, ...d.stills.map(m => h('button', { type: 'button', role: 'radio', 'aria-checked': String(m.key === moment), class: m.key === moment ? 'on' : '', onclick: () => { moment = m.key; stillPicked = defaultPicks(m.takes); say(''); draw(); } }, `${m.label} · ${m.takes.length}`))) : null;
+    const moments = kind === 'still' && d.stills.length > 1 ? h('div', { class: 'seg tk-moments', role: 'radiogroup', 'aria-label': 'Moment', onkeydown: groupKey }, ...d.stills.map(m => h('button', { type: 'button', role: 'radio', tabindex: m.key === moment ? 0 : -1, 'aria-checked': String(m.key === moment), class: m.key === moment ? 'on' : '', onclick: () => { moment = m.key; stillPicked = defaultPicks(m.takes); say(''); draw(); } }, `${m.label} · ${m.takes.length}`))) : null;
+    previews.release();
     picker.replaceChildren(
       h('div', { class: 'tk-picker-head' }, h('span', { class: 'eyebrow', id: 'takes-pick-label' }, `Choose up to ${MAX_LANES} takes to compare`), h('span', { class: 'note' }, `${live.length} of ${pool.length} selected`), moments),
       pool.length ? h('div', { class: 'tk-pool', role: 'group', 'aria-labelledby': 'takes-pick-label' }, ...[...pool].reverse().map(tk => {
         const on = live.includes(tk.id), box = h('input', { type: 'checkbox', checked: on, disabled: !on && live.length >= MAX_LANES, 'aria-label': `Compare ${tk.label} · ${tk.model}` });
         box.onchange = () => setSel(togglePick(live, tk.id));
-        const thumb = tk.kind === 'video' ? h('video', { src: `${ctx.assetUrl(p.assets!.find(a => a.id === tk.id)!)}#t=${((tk.media.duration || 1) / 2).toFixed(2)}`, muted: true, preload: 'metadata', playsinline: true, 'aria-hidden': 'true', tabindex: -1 }) : h('img', { src: ctx.refUrl(tk.file), alt: '', loading: 'lazy' });
-        return h('label', { class: `tk-pick${on ? ' on' : ''}` }, box, thumb,
+        const thumb = tk.kind === 'video'
+          ? previews.attach(h('video', { muted: true, preload: 'metadata', playsinline: true, 'aria-hidden': 'true', tabindex: -1 }),
+            `${ctx.assetUrl(p.assets!.find(a => a.id === tk.id)!)}#t=${((tk.media.duration || 1) / 2).toFixed(2)}`)
+          : h('img', { src: ctx.refUrl(tk.file), alt: '', loading: 'lazy' });
+        return h('label', { dataset: { take: tk.id }, class: `tk-pick${on ? ' on' : ''}` }, box, thumb,
           h('span', { class: 'tk-pick-t' }, h('b', {}, tk.label), ` ${tk.model}`),
           h('span', { class: 'tk-pick-s mono', title: costText(tk.cost) }, [tk.seed != null ? `seed ${tk.seed}` : '', tk.cost.usd != null ? `${tk.cost.status === 'billed' ? '' : '≈ '}$${tk.cost.usd.toFixed(2)}` : ''].filter(Boolean).join(' · ')),
           tk.winner ? h('span', { class: 'tk-badge win' }, tk.kind === 'video' ? '★ Winner' : '★ In use') : null);
@@ -295,7 +346,7 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     const chosen = live.map(id => pool.find(x => x.id === id)!).filter(Boolean).sort((a, b) => a.number - b.number);
     const diffs = new Set(takeDifferences(chosen));
     const refBox = h('input', { type: 'checkbox', checked: showRef }), diffBox = h('input', { type: 'checkbox', checked: onlyDiff, disabled: chosen.length < 2 });
-    refBox.onchange = () => { showRef = refBox.checked; localStorage.setItem('previs.takes.ref', showRef ? '1' : '0'); draw(); };
+    refBox.onchange = () => { showRef = refBox.checked; preferences.setItem('previs.takes.ref', showRef ? '1' : '0'); draw(); };
     diffBox.onchange = () => { onlyDiff = diffBox.checked; draw(); };
     tools.replaceChildren(...[
       h('label', { class: 'tk-check' }, refBox, kind === 'video' ? 'Blockout lane' : 'Blockout frame'),
@@ -306,10 +357,21 @@ export async function openTakeLab(ctx: TakeLabCtx, shotId: string, initial?: 'vi
     lanesEl.style.setProperty('--cols', String(gridColumns(items.length)));
     lanesEl.replaceChildren(...items);
     lanesEl.hidden = !items.length;
+    for (const [key, media] of mediaCache) if (!lanesEl.contains(media)) {
+      if (media instanceof HTMLVideoElement) { media.pause(); media.removeAttribute('src'); media.load(); }
+      mediaCache.delete(key);
+    }
+    const strip = picker.querySelector('.tk-pool');
+    if (strip && !kindFocus && !momentFocus) strip.scrollLeft = scroll;
+    if (kindFocus) kindSeg.querySelector<HTMLElement>('.on')?.focus({ preventScroll: true });
+    else if (momentFocus) moments?.querySelector<HTMLElement>('.on')?.focus({ preventScroll: true });
+    else if (selectedPick) Array.from(picker.querySelectorAll<HTMLElement>('.tk-pick')).find(p => p.dataset.take === selectedPick)?.querySelector('input')?.focus({ preventScroll: true });
     seekAll(t);
   }
 
   document.body.append(dlg); draw(); dlg.showModal();
   extras = await loadExtras(P().id);
-  if (dlg.isConnected) draw();
+  // Price and grade metadata may arrive while someone is stepping through a take.
+  // Apply it on the next draw if playback or an overlaid edit is already in progress.
+  if (dlg.open && !playing && !document.querySelector('#masked-edit-dialog[open]')) draw();
 }

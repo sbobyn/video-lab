@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { rasterizeFixedMask } from '../shared/masked-edit.mjs';
 
 const out = ts.transpileModule(readFileSync(new URL('../src/director-masked-edit.ts', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -19,6 +20,17 @@ const { createMaskedEditSession, rememberMaskedEditReceipt, savedMaskedEditRecei
 const P = '11111111-1111-4111-8111-111111111111', SHOT = '22222222-2222-4222-8222-222222222222';
 const SRC = '33333333-3333-4333-8333-333333333333', SHA = 'a'.repeat(64);
 const take = { projectId: P, shotId: SHOT, sourceAssetId: SRC, sourceSha256: SHA };
+
+test('painted and erased spots keep the selected diameter in the server raster, including single taps', () => {
+  const mask = ui.emptyMask(96, 96);
+  mask.strokes.push(ui.maskStroke('brush', 28, { x: 48, y: 48 }));
+  const row = () => rasterizeFixedMask(JSON.parse(JSON.stringify(mask)), { width: 96, height: 96 }).support.slice(48 * 96, 49 * 96);
+  assert.equal(row().filter(Boolean).length, 28);
+  mask.strokes.push(ui.maskStroke('erase', 8, { x: 48, y: 48 }));
+  const edited = row();
+  assert.equal(edited.filter(Boolean).length, 20);
+  assert.deepEqual([33, 34, 43, 44, 51, 52, 61, 62].map(i => edited[i]), [0, 255, 255, 0, 0, 255, 255, 0]);
+});
 
 function memoryStorage() {
   const m = new Map();
@@ -206,6 +218,47 @@ test('unknown submit is reported as UNKNOWN, blocks Generate until refresh, then
   assert.equal(session.view().canResume, false);
 });
 
+test('an acknowledged job stays distinct from a lost submission if status readback or collection fails', async () => {
+  const editId = 'readback';
+  const server = fakeServer({ submit: (_body, receipts) => {
+    receipts.delete(editId); // force the independent status read to fail
+    return { ok: true, editId, jobId: 'known-job' };
+  } });
+  server.receipts.set(editId, status(editId));
+  const session = createMaskedEditSession({ request: server.request, storage: null, take, uuid: () => 'one' });
+  const approval = { allowance: 0.5, scopeChecked: true, unknownAck: true };
+  await session.load(editId);
+  await session.generate(approval);
+  assert.equal(session.state.status.jobId, 'known-job');
+  assert.equal(session.state.submitUnknown, false);
+  assert.match(session.state.note, /acknowledged.*Do not submit again/);
+  assert.equal(await session.generate(approval), false);
+  server.receipts.set(editId, status(editId, { state: 'submitted', jobId: 'known-job', job: { status: 'recovery-required' } }));
+  await session.refresh();
+  assert.equal(session.view().mode, 'recovery-required');
+  assert.match(session.state.note, /existing job needs result recovery/);
+  assert.equal(await session.generate(approval), false);
+  assert.equal(await session.resume(), false);
+  assert.deepEqual(server.posts(), ['submit']);
+});
+
+test('a confirmed save with failed readback cannot be submitted a second time', async () => {
+  const editId = 'saved';
+  const server = fakeServer({ accept: (_body, receipts) => {
+    receipts.delete(editId);
+    return { accepted: true, assetId: 'new-take' };
+  } });
+  server.receipts.set(editId, status(editId, {
+    state: 'ready-for-review', canGenerate: false, review: { id: 'r' }, candidateSha256: 'c'.repeat(64), canAccept: true,
+  }));
+  const session = createMaskedEditSession({ request: server.request, storage: null, take, uuid: () => 'save' });
+  await session.load(editId);
+  await session.accept(1);
+  assert.match(session.state.note, /Save was acknowledged/);
+  assert.equal(await session.accept(1), false);
+  assert.deepEqual(server.posts(), ['accept']);
+});
+
 test('review then save: review id comes from the server, unknown save reuses the acceptance id, nothing is selected', async () => {
   const editId = 'ac000000', acceptCalls = [];
   let fail = true;
@@ -308,4 +361,20 @@ test('a successful draft save arriving after close retains its pointer without r
   assert.deepEqual(Array.from(session.saved(), p => p.editId), ['late-saved']);
   assert.equal(session.state.status, null); assert.equal(changes.length, before);
   assert.deepEqual(calls, ['prepare'], 'no status followup or other operation after close');
+});
+
+test('an incomplete saved quote or non-finite allowance cannot authorize a region job', async () => {
+  const editId = 'cost0001';
+  for (const quote of [{ estimate: 0.15, reservationRequiredUsd: null }, { estimate: null, reservationRequiredUsd: 0.2 },
+    { estimate: 0.3, reservationRequiredUsd: 0.2 }, { estimate: 0.1, reservationRequiredUsd: 0.2 }]) {
+    const server = fakeServer();
+    server.receipts.set(editId, status(editId, { quote }));
+    const session = createMaskedEditSession({ request: server.request, storage: memoryStorage(), take });
+    await session.load(editId);
+    assert.equal(session.state.status.editId, editId);
+    const allowance = quote.estimate === 0.1 ? Infinity : 1;
+    assert.equal(await session.generate({ allowance, scopeChecked: true, unknownAck: true }), false);
+    assert.deepEqual(server.posts(), []);
+    assert.match(session.state.note, /Nothing submitted/);
+  }
 });
