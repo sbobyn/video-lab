@@ -46,7 +46,9 @@ See [gamepad](gamepad.md) for the gamepad layouts and [phone setup](director-pho
 
 Make the grey blockout, then ask a video model to turn it into the shot.
 
-- **Make blockout** captures the shot camera on your computer for free. If you change the shot, make the blockout again.
+- **Make blockout** opens local camera capture. Pick 640 × 360 or 1280 × 720 and confirm. Capture uses WebGL and local FFmpeg at 24 fps for up to five seconds. You can stop before encoding.
+- **View blockout** reopens a saved clip. **Review in Cut** previews that version without changing the winner or the film. Choose **Remake blockout** to record a new version after an edit.
+- **Generate…** opens model and estimate settings separately. Opening it never authorizes a model run.
 - Choose a video model. Some models follow a clip; others animate from one or two stills and do not see the full camera move.
 - Review the inputs, where the model runs and the estimated cost. Paid work needs explicit approval; opening the guide never approves anything.
 - Inspect the result against the blockout. A still is typically a few cents and a five-second video about a dollar, but the estimate for your selected model is the one to check.
@@ -144,11 +146,13 @@ Write the description as action and look only ("@comfy-car dives to the inside a
 
 Choose the versions, order and timing of the film.
 
-- Drag shot rows to reorder them.
+- Drag shot rows to reorder a simple cut. If the banner says the saved cut has a custom order, the board stays in shot order. Playback and export follow the saved clips, including repeats.
+- **Multiple clips** protects a repeated shot’s individual trims and versions. The board cannot edit separate occurrences yet. Leave at least one shot in the cut.
 - Choose a version for each shot and trim its in/out times.
-- **In cut** includes or leaves out a shot. Compare blockout and generated video by dragging the seam or using the arrow keys.
+- **In cut** includes or leaves out a shot. In **Compare**, drag the divider or focus it and use the arrow keys. Play and scrub the visible clips together up to the shortest clip. Open **Clip details** for timing and resolution. Switch to **Generated** or **Blockout** to see the rest of a longer clip.
 - **Compare takes** opens the shot's takes: every video it has made (Take 1 is the oldest), and its stills at each moment. Tick 2–4 to see them side by side, with the blockout as an optional reference lane. Videos play, pause, scrub and step frame by frame together (Space, ← →); a shorter take holds its last frame. Each take shows its model, settings and seed, cost, inputs and grades. Layout is graded only when the paid still grader ran; direction (video takes) only after **Check direction** ran (see above); identity is not assessed; timing compares frame counts with the blockout. **Only differences** keeps just what differs. **Mark winner** makes a take the one the cut and film export play, and a newer take never replaces it. Choosing a take in the version menu does the same. No take is deleted. Through Claude: `previs_director_list_takes`, `previs_director_grade_take` and `previs_director_set_winner`.
-- Preview the sequence, then **Export film** to write an MP4 in shot order. Project export separately keeps the editable project and its media together.
+- **Play cut** follows the saved order and trims. **Play available** skips missing or invalid clips and leaves export disabled until you fix them.
+- **Export film** writes a silent H.264 MP4 at 1280 × 720 and 24 fps. Click **Download** for a copy. Project export separately keeps the editable project and its media together.
 
 ![Cut board: order, version, trims and export](../public/guide/cut.webp)
 

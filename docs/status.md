@@ -10,6 +10,16 @@ Tracking: https://linear.app/sbobyn/project/video-lab-e5d16e6a9ac6
 
 Steven owns `~/releases` as his personal download/install area, separate from `~/dev` and agent worktrees. Do not create, install, copy, move, modify or update anything there, including documentation, manifests, symlinks, launchers, build output or automatic sync. Installed versions change only when Steven explicitly chooses an update; an exact-version release proposal is not installation authorization. Continue development and review sessions outside that directory. This restriction remains in force until Steven explicitly authorizes a specific change.
 
+## Workspace and performance follow-up — 2026-12-15
+
+Base `91f1446e23f819724198d7409556a7cb8d6a6cc4`, topic
+`fix/ste-3088-workflow-and-loading`. [First use](first-use.md) follows the
+standalone camera dialog through Cut and silent export. Story drafts, responsive
+navigation, media lifetimes, take comparison, mask review and quote checks
+changed in the client. Project schemas and provider services are unchanged.
+See [observations, comparisons and open gaps](design/experience-review.md#workspace-follow-up).
+The [mixed execution and sharing proposal](workflow-architecture.md) still needs product review.
+
 ## Experience review — 2026-12-15
 
 Source base `db79fbf269453550080d91b3b7c1cf4d9dc9632b`, branch
@@ -81,6 +91,13 @@ Video Lab is one repository: a local 3D scene/camera authoring workspace, model-
 
 ### Editable data-flow diagram
 
+The 2026-12-15 workspace follow-up separates local capture, approval and preview.
+[Story drafts](../src/director-story.ts) stay in the current tab until an edit
+succeeds. [Camera blockout](../src/director-blockout.ts) and
+[capture](../src/director-capture.ts) feed the existing local encode routes.
+[Cut](../src/director-sequence.ts) can preview a specific blockout without writing
+a new winner. Only a deliberate export writes a film.
+
 Solid connections below describe source-inspected paths, not blanket runtime qualification. Updated 2026-11-09 from runtime source `d9b4b7c18bda4e87b339d33488f516ec4cc9cbca` on `t3/masked-edit-recovery-ui` (base main `444ab7185a145c68910a9d413c366aa2ae8918f4`): masked acceptance now uses `appendMaskedEditTake`, with durable per-edit receipt/request identity; this is a scoped amendment to the prior audit.
 
 ```mermaid
@@ -88,7 +105,13 @@ flowchart TD
   User[Creator] --> UI[Browser: start / director / three.js]
   Agent[MCP client] --> MCP[agent.mjs: stdio tools]
   MCP --> HTTP[server.mjs: loopback HTTP]
-  UI --> HTTP
+  UI --> Story[Story drafts in tab]
+  Story -->|commit field| HTTP
+  UI --> Local[Camera blockout / captureShotVideo]
+  Local -->|camera motion and staged frames| HTTP
+  UI --> Preview[Cut / Take lab playback]
+  Project -->|selected clips and trims| Preview
+  UI -->|project commands and deliberate workflow requests| HTTP
   Phone[Phone / gamepad input] --> UI
   HTTP --> Director[openDirector: queued scene operations]
   Director --> Project[(director project JSON / assets / refs)]
@@ -96,7 +119,8 @@ flowchart TD
   HTTP --> Engine[openProject: engine state]
   HTTP --> Capture[Render routes / headless browser / frame capture]
   Capture --> Encode[FFmpeg: blockout encode]
-  Encode --> Project
+  Encode --> Engine
+  Engine -->|recordRender verifies and copies asset| Director
   HTTP --> Generation[Generation / reference generation / batch]
   Generation --> Budget[Budget reservations and ledger]
   Generation --> Providers[Comfy Cloud or local ComfyUI]

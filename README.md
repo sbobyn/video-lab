@@ -10,8 +10,8 @@ AI image/video generation is optional and requires a configured provider.
 
 **Preview software.** Local save/reopen, starter-media export and a short hardware
 capture path have verification evidence; full interactive acceptance is still pending.
-Masked editing is excluded from the current review while browser, codec and
-provider acceptance remain pending. [Version and test limits](docs/review-version.md) · [Status](docs/status.md)
+Masked editing is excluded from the current review. A saved mask draft was tested
+locally. Full provider and human acceptance remain open. [Version and test limits](docs/review-version.md) · [Status](docs/status.md)
 
 ![Video Lab home: scene blockout, examples and local setup](docs/media/home-20261107.png)
 
@@ -45,18 +45,18 @@ No API key is needed for scene editing, bundled media, local blockouts or film e
 Paid generation defaults off. No providers/models are installed automatically.
 
 **Already have the review archive?** Extract it into a new folder you choose, skip
-`git clone`, change into the extracted folder and use its own README. The immutable
-`0.1.0-review.20261106.1` package and these later local documentation edits are different
-snapshots. Current main includes later fixes; use the archive’s own README when testing
-that frozen version.
+`git clone`, change into the extracted folder and use its own README. The frozen
+`0.1.0-review.20261106.1` archive predates the separate capture dialog. For the
+current controls, use the Git checkout and record `git rev-parse --short HEAD`.
 
 ## Your first useful result
 
 Open **Mountain Trail**, rename the scene, move a prop and adjust a shot camera.
-Reload to confirm your edits. Make a short blockout, then in **Cut** choose the clip
-and **Export film**. Open the MP4 in your player and export a `.previs.zip` to reopen
-an editable copy. Allow about 20–25 minutes; follow the [hands-on guide](docs/first-use.md)
-for controls, expected results and limitations.
+Reload to confirm your edits. In **Shoot**, choose **Make blockout**, pick a size
+and record the clip. Choose **Review in Cut** to preview it. Select the version
+you want in the film, then **Export film** and **Download**. Export a `.previs.zip`
+separately to reopen an editable copy. Allow 20–25 minutes for the
+[hands-on guide](docs/first-use.md).
 
 Starters contain a mix of blockouts and previously generated media. Playing those
 clips is not a new AI run; changed blocking requires recapture. Film export needs
