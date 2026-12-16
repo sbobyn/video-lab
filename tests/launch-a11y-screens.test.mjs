@@ -52,7 +52,7 @@ test('axe (WCAG 2.2 A/AA): home, Cast images, Library tabs, Save to library, Ble
         await page.locator('#assets-dialog .seg button', { hasText: tab }).click();
         await scan(`Library ${tab}${tab === 'Shared assets' ? ' (empty)' : ''}`);
       }
-      await page.locator('#assets-dialog .dialog-head').getByRole('button', { name: 'Cast images', exact: true }).click();
+      await page.locator('#assets-dialog .assets-actions').getByRole('button', { name: 'Cast images', exact: true }).click();
       await page.waitForSelector('#looks-dialog[open]');
       if (phone) await scan('Cast images');
       await page.locator('#looks-dialog .lk-toolbar .lk-check input').first().check();
@@ -80,8 +80,8 @@ test('axe (WCAG 2.2 A/AA): home, Cast images, Library tabs, Save to library, Ble
       // A quote card in the Generate video dialog (the cloud is mocked; nothing is sent).
       await open('shoot');
       await page.locator('.act-go:visible, .m-cta:visible').first().click(); await page.waitForSelector('dialog[open]');
-      await page.getByRole('button', { name: /Generate ▸|Review request/ }).first().click();
-      // "Generate ▸" is the whole flow: the app makes the blockout, then asks for the quote itself. Do not click "Review request & quote"
+      await page.getByRole('button', { name: /^(Make & quote|Review quote)$/ }).first().click();
+      // "Make & quote" is the whole flow: the app makes the blockout, then asks for the quote itself. Do not click "Review request & quote"
       // as well: a second quote begins while the first one's prompt-version edit is still landing, the project revision moves under it,
       // and it ends in "Shot or prompt changed while preparing", with no card, depending on how slow the machine is. Wait for what the
       // app settles on instead (the card, or the error it would show) and say what it was.

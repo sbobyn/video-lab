@@ -107,4 +107,12 @@ dialog.journey-dialog { width: min(980px, 95vw); }
   .jy-visual { grid-column: 2; }
 }
 
+@media (max-width: 540px) {
+  .journey-dialog .dialog-body { padding: 14px; }
+  .journey-dialog .dialog-head { padding: 8px 14px; }
+  .journey-dialog .journey-steps > li.jy-stage { grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
+  .jy-visual { grid-column: 1 / -1; }
+  .journey-dialog :is(.ex-tab, .btn) { max-width: 100%; min-height: 44px; height: auto; white-space: normal; padding-block: 6px; }
+  .journey-dialog .ex-devices { grid-template-columns: minmax(0, 1fr); }
+}
 @media (prefers-reduced-motion: reduce) { .ex-tab, .ex-play { transition: none; } }

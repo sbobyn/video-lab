@@ -13,19 +13,20 @@ async function load(director, { demo = false, base = '/' } = {}) {
   const node = tag => ({ tag, attrs: {}, children: [], listeners: {}, textContent: '', focused: false,
     setAttribute(k, v) { this.attrs[k] = v; }, append(...n) { this.children.push(...n); }, replaceChildren(...n) { this.children = n; },
     addEventListener(t, f) { this.listeners[t] = f; }, focus() { this.focused = true; } });
-  const app = node('div'); app.children.push(node('header'));
+  const app = node('div'); app.inert = true; app.children.push(node('header'));
+  const opening = { removed: false, remove() { this.removed = true; } };
   const errors = [], requires = [];
   let reloads = 0;
   runInNewContext(js, {
     exports: {}, Promise, Error, Object, String, Boolean,
     require: name => { requires.push(name); return director(); },
-    document: { createElement: node, getElementById: id => id === 'app' ? app : null, body: node('body') },
+    document: { createElement: node, getElementById: id => id === 'app' ? app : id === 'opening' ? opening : null, body: node('body') },
     location: { reload: () => { reloads++; } },
     console: { error: (...a) => errors.push(a) },
   });
   await new Promise(r => setTimeout(r, 0));
   const all = n => [n, ...n.children.flatMap(all)];
-  return { app, errors, requires, reloads: () => reloads, find: tag => all(app).filter(n => n.tag === tag) };
+  return { app, opening, errors, requires, reloads: () => reloads, find: tag => all(app).filter(n => n.tag === tag) };
 }
 
 test('normal load: the workspace module is imported once and the page is left alone', async () => {
@@ -41,6 +42,8 @@ test('graphics failure at initialization: accessible recovery view, original err
   assert.deepEqual(r.requires, ['./director'], 'imported once, not retried');
   assert.equal(r.reloads(), 0, 'no automatic reload loop');
   assert.equal(r.errors[0][1], err, 'the original error reaches the console');
+  assert.equal(r.app.inert, false);
+  assert.equal(r.opening.removed, true);
   const [box] = r.app.children;
   assert.equal(box.attrs.role, 'alert');
   const [title] = r.find('h1');
@@ -71,5 +74,5 @@ test('demo: no Setup link (the static demo has no server checks)', async () => {
 test('director.html loads the entry; boot() keeps its own project-load error view', async () => {
   assert.match(await readFile(new URL('../director.html', import.meta.url), 'utf8'), /<script type="module" src="\/src\/director-entry\.ts"><\/script>/);
   const ui = await readFile(new URL('../src/director.ts', import.meta.url), 'utf8');
-  assert.match(ui, /\} catch \(e\) \{\n    app\.replaceChildren\(h\('div', \{ class: 'empty-state'.*'Back to projects'\)\)\);\n  \}\n\}\nvoid boot\(\);\n$/);
+  assert.match(ui, /\} catch \(e\) \{\n    revealWorkspace\(\);\n    app\.replaceChildren\(h\('div', \{ class: 'empty-state'.*'Back to projects'\)\)\);\n  \}\n\}\nvoid boot\(\);\n$/);
 });

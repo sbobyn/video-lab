@@ -1,4 +1,6 @@
-import { preferences as localStorage, stringList, booleanRecord } from './director-preferences';
+import { groupKey } from './director-mobile-core';
+import { storyEditor } from './director-story';
+import { preferenceStore, preferences as localStorage, stringList, booleanRecord } from './director-preferences';
 import { openReport } from './director-report'; // first: its error buffer starts at boot
 import { projectMesh } from '../shared/blockout-models.mjs';
 import { importModels, importSummary, importedSection, isModelDrop, MODEL_ACCEPT } from './director-import';
@@ -9,18 +11,18 @@ import { SHAPES, MOVES, MAX_DURATION, ROLES, handleOf, cameraKeys, compilePrompt
 import type { DirectorProject, Shot, Entity, Reference, Vec3, Asset } from '../shared/director.mjs';
 import { starterBlockout, starterMediaStatus, videoStale, keyStillState, blenderBlockout, blockoutStale, clipCurrent } from '../shared/director.mjs';
 import { explainStale, staleText, dependentsOf } from '../shared/regen.mjs';
-import { api, h, toast, announce, refocus, SR_ONLY, claudeDialog as showClaudeDialog, shapeIcon, readFileBase64, DEMO, demoBadge, REPO_URL } from './director-common';
+import { api, h, toast, announce, refocus, SR_ONLY, claudeDialog as showClaudeDialog, shapeIcon, readFileBase64, DEMO, demoBadge, REPO_URL, videoPreviews } from './director-common';
 import { openSetup } from './director-setup';
 import { expectedUsd, isFree, submitImage, suggestedCap } from './director-spend';
 import type { Connect } from './director-common';
 import { createDirectorScene } from './director-scene';
 import { captureShotVideo as captureVideo } from './director-capture';
-import type { CaptureOptions } from './director-capture';
+import { blockoutFrameCount, type CaptureOptions } from './director-capture';
+import { openBlockout } from './director-blockout';
 import { initOperate, operateBlock, fly } from './director-operate'; // [operate]
 import type { FlyDevice } from './director-operate';
 import { installPhoneDemo, openPhonePairing, phoneConnected } from './director-phone'; // [director-phone]
 import { createSequence } from './director-sequence';
-import { openTakeLab } from './director-takes';
 import { promptBlock, cameraStyleBlock } from './director-prompt';
 import { lookPresetsBlock } from './director-look-presets'; // [look-presets]
 import { promptInspectorBlock, modelSettingsBlock, planSections } from './director-prompt-inspector'; // [prompts]
@@ -107,12 +109,13 @@ const ICON = {
   eye: '<path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2.3" stroke="currentColor" stroke-width="1.5"/>',
   eyeOff: '<path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z" stroke="currentColor" stroke-width="1.5" opacity=".5"/><path d="M4 16 16 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
 };
-// Preview and Generate live in the action bar pinned to the bottom of the right panel (Build and Shoot).
+// Preview, local capture and Generate live in the action bar pinned to the bottom of the right panel (Build and Shoot).
 const previewBtn = h('button', { class: 'btn act-preview', type: 'button', title: 'Play the shot through the camera (Space)' }, '▶ Preview');
 // A blockout clip imported from Blender (server/previs/blender-import.mjs). A video-lab edit hands the shot back to the proxies.
 const fromBlender = (s: Shot) => s.render?.origin === 'blender';
 const BLENDER_STALE = 'Edited since the Blender import: re-import from Blender to keep its clip; generating now renders the viewport geometry instead';
-const renderBtn = h('button', { class: 'btn cta act-go', type: 'button', title: 'Make the blockout and generate this shot’s video' }, 'Generate video ▸');
+const captureBtn = h('button', { class: 'btn act-capture', type: 'button', disabled: DEMO });
+const renderBtn = h('button', { class: 'btn act-go', type: 'button', title: 'Choose a video model and review an estimate before generation', 'aria-label': 'Generate video' }, 'Generate…');
 const undoBtn = h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Undo', onclick: () => void undo() }, svgIcon(ICON.undo));
 const redoBtn = h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Redo', onclick: () => void redo() }, svgIcon(ICON.redo));
 type Step = 'build' | 'shoot' | 'cut';
@@ -237,7 +240,7 @@ const vpText = h('p', { id: 'viewport-summary', style: SR_ONLY });
 let vpView: 'set' | 'camera' = 'set';
 const labels = h('div', { class: 'labels' });
 const monLabel = h('div', { class: 'mon-label' });
-const monitor = h('div', { class: 'monitor', title: 'Click to look through the shot camera (C)', role: 'button', tabindex: 0 }, h('div', { class: 'mon-box' }, h('div', { class: 'thirds' }), h('div', { class: 'rec' }, h('i'), 'SHOT CAM'), monLabel));
+const monitor = h('div', { class: 'monitor', title: 'Click to look through the shot camera (C)', role: 'button', 'aria-label': 'Look through the shot camera', tabindex: 0 }, h('div', { class: 'mon-box' }, h('div', { class: 'thirds' }), h('div', { class: 'rec' }, h('i'), 'SHOT CAM'), monLabel));
 monitor.style.background = 'transparent';
 const frameLabel = h('div', { class: 'mon-label' });
 const camFrame = h('div', { class: 'cam-frame', hidden: true }, h('div', { class: 'thirds' }), frameLabel);
@@ -248,7 +251,7 @@ viewSeg.append(setBtn, camBtn);
 const inspector = h('div', { class: 'inspector', hidden: true });
 const modeSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Transform tool' });
 const modeButtons = (['translate', 'rotate', 'scale'] as ModalMode[]).map(m => h('button', { type: 'button', role: 'radio', title: m === 'translate' ? 'Move (gizmo) · G for modal move' : m === 'rotate' ? 'Rotate (gizmo) · R for modal rotate' : 'Resize (gizmo) · S for modal resize', onclick: () => setTransformMode(m) }, m === 'translate' ? 'Move' : m === 'rotate' ? 'Rotate' : 'Resize'));
-modeSeg.append(...modeButtons);
+modeSeg.append(...modeButtons); modeSeg.onkeydown = groupKey;
 const snapBtn = h('button', { class: 'btn sm', type: 'button', 'aria-pressed': 'false', title: 'Snap movement to grid (hold Ctrl to invert)' }, 'Snap');
 const hud = h('div', { class: 'modal-hud', hidden: true, role: 'status' });
 const helpCard = h('div', { class: 'help-card', hidden: true, role: 'dialog', 'aria-label': 'Viewport controls' });
@@ -299,13 +302,13 @@ readiness.addEventListener('scroll', readinessFade, { passive: true });
 readiness.addEventListener('wheel', ev => { if (readiness.scrollWidth <= readiness.clientWidth || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return; ev.preventDefault(); readiness.scrollLeft += ev.deltaY; }, { passive: false });
 new ResizeObserver(readinessFade).observe(readiness);
 const actHint = h('div', { class: 'act-hint', 'aria-live': 'polite' });
-const actionBar = h('div', { class: 'side-act', role: 'toolbar', 'aria-label': 'Shot actions' }, actHint, h('div', { class: 'act-btns' }, previewBtn, renderBtn));
+const actionBar = h('div', { class: 'side-act', role: 'toolbar', 'aria-label': 'Shot actions' }, actHint, h('div', { class: 'act-btns' }, previewBtn, captureBtn, renderBtn));
 const side = h('aside', { class: 'side' }, h('div', { class: 'side-head' }, readiness), h('div', { class: 'side-body', style: 'min-height:0;display:grid' }, shotPane, objectPane), actionBar);
 const wsBody = h('div', { class: 'ws-body' }, rail, stage, side);
 // Sequence view (src/director-sequence.ts) shares the top bar and replaces the workspace body.
 const sequence = createSequence({
   project: () => project, apply: p => apply(p), runEntry: async e => { await runEntry(e); }, signature, assetUrl,
-  thumbnail: (s, w, hh) => scene.thumbnail(s, w, hh),
+  thumbnail: (s, w, hh) => scene.thumbnail(s, w, hh, signature(project, s)),
   boxes: (s, t) => scene.boxesAt(s, t),
   prompt: s => shotPrompt(project, s, 'video'),
   capture: (s, o) => captureShotVideo(s, { width: 1280, height: 720, prompt: shotPrompt(project, s, 'video'), ...o }),
@@ -314,7 +317,16 @@ const sequence = createSequence({
   openTakes: (id, kind) => openTakes(id, kind),
 });
 /** The Take lab (src/director-takes.ts) for one shot. */
-const openTakes = (id: string, kind?: 'video' | 'still') => void openTakeLab({ project: () => project, runEntry: e => runEntry(e as UndoEntry), assetUrl, refUrl: file => `/director-refs/${project.id}/${file}` }, id, kind);
+let takesRequest = 0;
+async function openTakes(id: string, kind?: 'video' | 'still') {
+  const request = ++takesRequest, from = step;
+  suspendPreviews();
+  try {
+    const { openTakeLab } = await import('./director-takes');
+    if (takesRequest !== request || from !== step || document.querySelector('dialog[open]')) return;
+    await openTakeLab({ project: () => project, runEntry: e => runEntry(e as UndoEntry), assetUrl, refUrl: file => `/director-refs/${project.id}/${file}` }, id, kind);
+  } catch (e) { toast(`Could not open Take lab. ${(e as Error).message}`, true); }
+}
 let wsMode: 'scene' | 'sequence' = 'scene';
 let step: Step = 'build';
 function setMode(m: typeof wsMode) {
@@ -338,7 +350,7 @@ function setStep(k: Step) {
     if (collapsed.side) setCollapsed('side', false);
     openSection('camera'); openSection('video');
     if (!mobile?.active()) requestAnimationFrame(() => shotPane.querySelector('[data-sec="camera"]')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }));
-  } else if (k === 'build' && from === 'shoot') setView('set');
+  } else if (k === 'build' && from !== 'build') setView('set');
   const q = new URLSearchParams(location.search); if (k === 'build') q.delete('view'); else q.set('view', k === 'cut' ? 'sequence' : 'shoot'); history.replaceState(null, '', `?${q}`);
 }
 // Skip links: the first Tab stops, shown only on focus, so the keyboard reaches the viewport, the side panel and the shots without
@@ -346,9 +358,14 @@ function setStep(k: Step) {
 const skipTo = (label: string, go: () => HTMLElement | null | undefined) => h('a', { class: 'skip-link', href: '#app', onclick: (ev: Event) => { ev.preventDefault(); go()?.focus(); } }, label);
 const firstFocusable = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).find(x => x.tabIndex >= 0 && !(x as HTMLButtonElement).disabled && !!x.offsetParent);
 const skipStage = skipTo('Skip to viewport', () => canvas);
-const skipSide = skipTo('Skip to side panel', () => { if (collapsed.side) setCollapsed('side', false); return firstFocusable(side); });
+const skipSide = skipTo('Skip to side panel', () => {
+  if (mobile?.active()) return document.querySelector<HTMLElement>(step === 'shoot' ? '.m-shootseg [aria-checked="true"]' : '.m-fab.scene');
+  if (collapsed.side) setCollapsed('side', false);
+  return firstFocusable(side);
+});
 const skipShots = skipTo('Skip to shot list', () => {
-  if (step === 'cut') return sequence.el.querySelector<HTMLElement>('.sq-row.on') || sequence.el.querySelector<HTMLElement>('.sq-row');
+  if (step === 'cut') return sequence.el.querySelector<HTMLElement>('.sq-row.on, .m-cutrow.on .m-cr-main') || sequence.el.querySelector<HTMLElement>('.sq-row, .m-cr-main');
+  if (mobile?.active() && step === 'shoot') return document.querySelector<HTMLElement>('.m-switch');
   if (collapsed.rail) setCollapsed('rail', false);
   return shotList.querySelector<HTMLElement>('[aria-current="true"]') || firstFocusable(shotList);
 });
@@ -356,6 +373,7 @@ const skipLinks = h('nav', { class: 'skip-links', 'aria-label': 'Skip links' }, 
 app.replaceChildren(skipLinks, top, wsBody, sequence.el);
 // The read-only demo says so on arrival, before the first edit rather than in a toast after it: once per visit, in the
 // viewport hint's place (the orbit hint follows once it's dismissed).
+const sessionStorage = preferenceStore(() => globalThis.sessionStorage);
 if (DEMO && sessionStorage.getItem('previs.demoNote') !== '1') {
   const coachWas = coach.hidden; coach.hidden = true;
   const note = h('div', { class: 'coach demo-note', role: 'note' }, h('span', { class: 'coach-dot', 'aria-hidden': 'true' }),
@@ -365,16 +383,23 @@ if (DEMO && sessionStorage.getItem('previs.demoNote') !== '1') {
   coach.after(note);
 }
 
+function focusStep() {
+  if (mobile?.active()) mobile.focusStep();
+  else stepBtns[step].focus({ preventScroll: true });
+}
 function showJourney() {
   if (!project) { toast('Wait for the project to finish loading.'); return; }
+  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  const objects = project.scene.entities.filter(e => e.shape !== 'group').length;
+  const videos = project.assets?.filter(a => a.mime.startsWith('video/')).length || 0;
   openJourney({
-    context: `${project.title} · ${project.scene.entities.length} objects · ${project.shots.length} shots · ${project.assets?.length || 0} saved video assets.`,
+    context: `${project.title} · ${count(objects, 'object')} · ${count(project.shots.length, 'shot')} · ${count(videos, 'saved video')}.`,
     actions: {
-      build: () => { setStep('build'); if (collapsed.side) setCollapsed('side', false); stepBtns.build.focus(); },
+      build: () => { setStep('build'); if (collapsed.side) setCollapsed('side', false); focusStep(); },
       cast: () => openLooks(),
-      shoot: () => { setStep('shoot'); stepBtns.shoot.focus(); },
+      shoot: () => { setStep('shoot'); focusStep(); },
       generate: () => { setStep('shoot'); openRender(); },
-      cut: () => { setStep('cut'); stepBtns.cut.focus(); },
+      cut: () => { setStep('cut'); focusStep(); },
     },
   });
 }
@@ -409,9 +434,9 @@ for (const which of ['rail', 'side'] as const) {
   handle.onfocus = fitPanels;
   handle.onpointerdown = ev => {
     if (ev.button !== 0 || handle.classList.contains('active')) return;
-    ev.preventDefault(); handle.classList.add('active'); wsBody.classList.add('resizing');
+    ev.preventDefault(); handle.classList.add('active');
     pointerDrag(handle, ev, e => { const r = panel.getBoundingClientRect(); setPanelWidth(which, cfg.edge === 'right' ? e.clientX - r.left : r.right - e.clientX, false); }, () => {
-      handle.classList.remove('active'); wsBody.classList.remove('resizing');
+      handle.classList.remove('active');
       const value = desiredPanelWidth[which]; if (value !== null) localStorage.setItem(cfg.key, String(value));
     });
   };
@@ -455,7 +480,8 @@ function setCollapsed(which: 'rail' | 'side', on: boolean) {
 }
 setCollapsed('rail', collapsed.rail); setCollapsed('side', collapsed.side);
 document.addEventListener('keydown', ev => {
-  if (!(ev.metaKey || ev.ctrlKey) || ev.key.toLowerCase() !== 'b' || ev.shiftKey) return;
+  if (!project || document.querySelector('dialog[open]') || !(ev.metaKey || ev.ctrlKey) || ev.key.toLowerCase() !== 'b' || ev.shiftKey) return;
+  if (targetConsumesKey(ev.target, ev.key)) return;
   ev.preventDefault();
   const which = ev.altKey ? 'side' : 'rail';
   setCollapsed(which, !collapsed[which]);
@@ -489,7 +515,7 @@ mountJobsPip(top.querySelector<HTMLElement>('.top-strip')!, { projectId, api, sh
 { const strip = top.querySelector<HTMLElement>('.top-strip')!, pip = strip.querySelector('.jobs-pip'); if (pip) strip.append(pip); }
 const mobile = initMobile({ // [mobile] compact/medium layout; no-op on desktop widths
   app, top, wsBody, stage, viewport, shotList, outline, filterInput, shotPane, objectPane, readiness, actionBar, transport: { playBtn, scrub, timeOut }, modeSeg, snapBtn, coach, labels, titleInput, undoBtn, redoBtn,
-  sequence, scene, selection, project: () => project, shot, step: () => step, setStep, selectShot, addShot, setView, setSection, openRender, openAssets, claudeDialog, requestDelete, frameSelected, duplicateSelection, toggleHidden, entity, runEntry, edit, undo, redo,
+  sequence, scene, selection, signature, project: () => project, shot, step: () => step, setStep, selectShot, addShot, setView, setSection, showJourney, openRender, openAssets, claudeDialog, requestDelete, frameSelected, duplicateSelection, toggleHidden, entity, runEntry, edit, undo, redo,
 });
 selection.subscribe(sel => { selected = sel.primary; renderViewportText(); viewport.classList.toggle('has-sel', sel.ids.length > 0); scene.setSelection(sel.ids, sel.primary); scene.setOutlineColor(colorOf(sel.primary)); renderOutline(); renderInspector(); renderObjectPane(); placeObjectPane(); highlightPrompt(selected); renderKeyTrack(); });
 
@@ -503,8 +529,8 @@ function apply(next: DirectorProject) {
   document.title = `${project.title} · video-lab`;
   scrub.max = String(shot().duration);
   if (playhead > shot().duration) playhead = shot().duration;
-  scene.sync(project, shot());
-  renderShots(); renderOutline(); renderInspector(); renderShotPane(); renderObjectPane(); renderTransport(); renderSteps(); renderReadiness(); renderFirstRun();
+  scene.sync(project, shot()); scene.setPlayhead(playhead);
+  renderShots(); renderOutline(); renderInspector(); renderShotPane(); renderObjectPane(); renderTransport(); renderFirstRun();
   history.replaceState(null, '', `?project=${project.id}&shot=${shotId}${step === 'cut' ? '&view=sequence' : step === 'shoot' ? '&view=shoot' : ''}`);
   placeObjectPane(); sequence.refresh(); looksBoard?.refresh();
 }
@@ -543,8 +569,21 @@ function renderShotPips() {
   }
 }
 const shotFrames = frameTasks(callback => requestAnimationFrame(callback));
+let visibleShots: IntersectionObserver | undefined;
 function renderShots() {
+  visibleShots?.disconnect();
   const nextFrame = shotFrames.begin();
+  // The view draws first. A collapsed rail or offscreen shot needs no WebGL readback.
+  const tasks = new Map<Element, () => void>();
+  visibleShots = new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) {
+      const task = tasks.get(entry.target);
+      if (!entry.isIntersecting || !task) continue;
+      tasks.delete(entry.target);
+      observer.unobserve(entry.target);
+      nextFrame(() => entry.target.isConnected, task);
+    }
+  });
   shotList.replaceChildren(...project.shots.map((s, i) => {
     const pips = pipsFor(s), video = shotVideos(s.id)[0], still = midStill(s);
     // Filmstrip frame: the still nearest mid-shot, else the blockout frame at mid-shot.
@@ -556,7 +595,10 @@ function renderShots() {
         h('span', { class: 'num' }, String(i + 1).padStart(2, '0'), h('span', { class: 'shot-pips', role: 'img', 'aria-label': pips.label }, ...pipEls(pips))),
         h('span', { class: 'title' }, s.title),
         h('span', { class: 'sub' }, MOVES[s.camera.move])));
-    if (!still) nextFrame(() => c.isConnected, () => { try { c.getContext('2d')!.drawImage(scene.thumbnail(s, 176, 99, signature(project, s)), 0, 0); } catch {} });
+    if (!still) {
+      tasks.set(c, () => { try { c.getContext('2d')!.drawImage(scene.thumbnail(s, 176, 99, signature(project, s)), 0, 0); } catch {} });
+      visibleShots!.observe(c);
+    }
     return b;
   }));
 }
@@ -631,26 +673,37 @@ function renderViewportText() {
   if (playing) return; // a moving camera would rewrite it every frame
   textIfChanged(vpText, viewportSummary(project, shot(), { t: Math.round(playhead * 10) / 10, selected: selection.ids, view: vpView }));
 }
+let filmStart: number | undefined;
+let filmHead: HTMLElement | null = null;
 function renderTransport() {
-  const s = shot();
+  const s = shot(), film = filmSegments(project);
+  filmStart = film.segments.find(x => x.shotId === s.id)?.start;
   renderViewportText();
-  scrub.value = String(playhead);
   if (!timeOut.firstChild) timeOut.append(h('span'), h('span', { class: 't-film' }));
-  textIfChanged(timeOut.children[0] as HTMLElement, `${fmt(playhead)} / ${fmt(s.duration)}`);
-  const film = filmSegments(project), seg = film.segments.find(x => x.shotId === s.id);
-  textIfChanged(timeOut.children[1] as HTMLElement, seg ? ` · film ${fmt(seg.start + playhead)}` : '');
   renderFilmTrack(film);
   textIfChanged(moveChip, describeCamera(s, project.scene.entities));
   textIfChanged(playBtn, playing ? '❚❚' : '▶');
   playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play'); playBtn.title = playing ? 'Pause' : 'Play';
-  const pv = playing ? '❚❚ Pause' : '▶ Preview'; if (previewBtn.textContent !== pv) previewBtn.textContent = pv;
+  const pv = playing ? '❚❚ Pause' : '▶ Preview';
+  if (previewBtn.textContent !== pv) { previewBtn.textContent = pv; previewBtn.setAttribute('aria-pressed', String(playing)); }
   renderKeyTrack();
-  const label = `SHOT ${String(project.shots.indexOf(s) + 1).padStart(2, '0')} · ${MOVES[s.camera.move]} · ${Math.round(scene.pose().mm)}mm`;
-  textIfChanged(monLabel.children[0] as HTMLElement, label); textIfChanged(monLabel.children[1] as HTMLElement, fmt(playhead));
-  textIfChanged(frameLabel.children[0] as HTMLElement, label); textIfChanged(frameLabel.children[1] as HTMLElement, `${fmt(playhead)} / ${fmt(s.duration)}`);
+  renderPlayback(s);
+}
+// Only the playhead, timing labels, camera pose and key highlights move during playback.
+// Segments, camera descriptions and selection keys are rebuilt on edits and shot changes.
+function renderPlayback(s: Shot) {
+  scrub.value = String(playhead);
+  const position = `${fmt(playhead)} / ${fmt(s.duration)}`;
+  textIfChanged(timeOut.children[0] as HTMLElement, position);
+  textIfChanged(timeOut.children[1] as HTMLElement, filmStart == null ? '' : ` · film ${fmt(filmStart + playhead)}`);
+  if (filmHead) filmHead.style.left = `${(playhead / Math.max(0.01, s.duration)) * 100}%`;
+  const num = String(project.shots.indexOf(s) + 1).padStart(2, '0'), lens = `${Math.round(scene.pose().mm)}mm`;
+  const label = `SHOT ${num} · ${MOVES[s.camera.move]} · ${lens}`;
+  textIfChanged(monLabel.children[0] as HTMLElement, `${num} · ${lens}`); textIfChanged(monLabel.children[1] as HTMLElement, fmt(playhead));
+  textIfChanged(frameLabel.children[0] as HTMLElement, label); textIfChanged(frameLabel.children[1] as HTMLElement, position);
 }
 
-function renderFilmTrack(film = filmSegments(project)) {
+function renderFilmTrack(film: ReturnType<typeof filmSegments>) {
   const s = shot(), sig = JSON.stringify([s.id, film.segments, project.shots.map(x => x.title)]);
   if (filmTrack.dataset.sig !== sig) {
     filmTrack.dataset.sig = sig;
@@ -659,8 +712,8 @@ function renderFilmTrack(film = filmSegments(project)) {
       return h('button', { type: 'button', tabindex: -1, class: 'ft-seg' + (x.shotId === s.id ? ' on' : '') + (x.inCut ? '' : ' out'), 'data-shot': x.shotId, style: `flex:${x.duration} 1 0`, title: `Shot ${String(i + 1).padStart(2, '0')} · ${t.title} · ${x.duration}s${x.inCut ? '' : ' · left out of the cut'}`, onclick: () => { if (x.shotId !== shotId) selectShot(x.shotId); } },
         h('span', { class: 'ft-n' }, String(i + 1).padStart(2, '0')), x.shotId === s.id ? h('i', { class: 'ft-head' }) : null);
     }));
+    filmHead = filmTrack.querySelector<HTMLElement>('.ft-head');
   }
-  const head = filmTrack.querySelector<HTMLElement>('.ft-head'); if (head) head.style.left = `${(playhead / Math.max(0.01, s.duration)) * 100}%`;
 }
 /** Show the camera hero in Shoot (until dismissed), and never while flying. */
 function renderCamHero() { camHero.hidden = step !== 'shoot' || localStorage.getItem(HERO_KEY) === '1' || fly.state().phase === 'live' || !!mobile?.active(); }
@@ -803,14 +856,14 @@ function slider(label: string, min: number, max: number, step: number, value: nu
 
 // ---------- Shot description: words that name scene objects are underlined in their kind's colour ----------
 function objectTerms() {
-  const terms: { re: string; kind: string; id: string }[] = [];
+  const terms: { name: string; re: string; kind: string; id: string }[] = [];
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const KIND_ORDER = ['character', 'vehicle', 'prop', 'environment'];
   const ents = [...project.scene.entities].sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
   for (const e of ents) {
     const parts = new Set<string>([e.name, '@' + handleOf(e.name), ...e.name.split(/\s*·\s*/)]);
     for (const p of [...parts]) { const last = p.trim().split(/\s+/).at(-1) || ''; if (/^[a-z][a-z-]{3,}$/i.test(last)) parts.add(last); }
-    for (const p of parts) { const t = p.trim(); if (t.length >= 3 && !/^\d/.test(t)) terms.push({ re: esc(t), kind: e.kind, id: e.id }); }
+    for (const p of parts) { const t = p.trim(); if (t.length >= 3 && !/^\d/.test(t)) terms.push({ name: t.toLowerCase(), re: esc(t), kind: e.kind, id: e.id }); }
   }
   terms.sort((a, b) => b.re.length - a.re.length); // longest match wins
   return terms;
@@ -818,14 +871,16 @@ function objectTerms() {
 function semanticText(ta: HTMLTextAreaElement) {
   const back = h('div', { class: 'sem-back', 'aria-hidden': 'true' });
   const wrap = h('div', { class: 'sem-text' }, back, ta);
+  const terms = objectTerms();
+  const re = terms.length ? new RegExp(`(?<![\\w@-])(${terms.map(t => t.re).join('|')})(s|es)?(?![\\w-])`, 'gi') : null;
+  const byName = new Map([...terms].reverse().map(t => [t.name, t]));
   const paint = () => {
-    const terms = objectTerms(), text = ta.value;
+    const text = ta.value;
     back.replaceChildren();
-    if (!terms.length) { back.append(text + '\n'); return; }
-    const re = new RegExp(`(?<![\\w@-])(${terms.map(t => t.re).join('|')})(s|es)?(?![\\w-])`, 'gi');
+    if (!re) { back.append(text + '\n'); return; }
     let at = 0;
     for (const m of text.matchAll(re)) {
-      const hit = terms.find(t => new RegExp(`^${t.re}$`, 'i').test(m[1]))!;
+      const hit = byName.get(m[1].toLowerCase()); if (!hit) continue;
       if (m.index! > at) back.append(text.slice(at, m.index));
       back.append(h('mark', { style: `--k:${KIND_COLORS[hit.kind]}`, 'data-id': hit.id }, m[0]));
       at = m.index! + m[0].length;
@@ -835,12 +890,20 @@ function semanticText(ta: HTMLTextAreaElement) {
   };
   ta.addEventListener('input', paint);
   ta.addEventListener('scroll', () => { back.scrollTop = ta.scrollTop; });
-  requestAnimationFrame(paint); paint();
+  paint();
   return wrap;
 }
 // ---------- Video model: which model this shot uses, what it accepts, and what goes into each input ----------
-let genCache: GenState | null = null, genLoading = false;
-function loadGen() { if (genCache || genLoading) return; genLoading = true; api('generation').then(st => { genCache = st; shotPane.dataset.shot = ''; renderShotPane(); renderActionBar(); renderShotPips(); }).catch(() => {}).finally(() => { genLoading = false; }); }
+let genCache: GenState | null = null, genLoading: Promise<GenState | null> | null = null;
+function loadGen(refresh = false) {
+  if (genCache && !refresh) return Promise.resolve(genCache);
+  if (!genLoading) genLoading = api<GenState>('generation').then(st => {
+    const initial = !genCache; genCache = st;
+    if (initial && project) { shotPane.dataset.shot = ''; renderShotPane(); renderShotPips(); }
+    return st;
+  }).catch(() => null).finally(() => { genLoading = null; });
+  return genLoading;
+}
 const modelKey = (s: Shot) => `previs.shot.model.${s.id}`;
 function shotModel(s: Shot) {
   const st = genCache!; const choices = videoChoices(st as any);
@@ -973,43 +1036,50 @@ function renderReadiness() {
   const item = (key: string, state: 'ok' | 'warn' | 'none', label: string, value: Node | string, tip: string) => h('button', { type: 'button', class: `rd ${state}`, title: tip, onclick: () => goSection(key) }, h('span', { class: 'rd-label' }, label), h('span', { class: 'rd-val' }, value));
   readiness.replaceChildren(
     item('camera', s.render ? (stale ? 'warn' : 'ok') : 'none', 'Blockout', s.render ? (stale ? 'changed' : '✓') : bundled ? 'starter' : '–', s.render ? (stale ? (fromBlender(s) ? BLENDER_STALE : blockoutWhy(s)) : fromBlender(s) ? 'Blockout is the Blender import, up to date' : 'Blockout is up to date') : bundled ? `The starter’s blockout clip${bundled.fresh === false ? ' shows an earlier blocking' : ''}; watch it in Cut. Generating makes this shot’s own blockout first (free, in this browser).` : 'No blockout yet: the grey camera clip is made when you generate'),
-    item('cast', need ? 'warn' : cast.length ? 'ok' : 'none', 'Cast', h('span', { class: 'rd-cast' }, ...cast.slice(0, 5).map(r => h('i', { style: `background:${KIND_COLORS[r.entity.kind]}`, title: r.entity.name })), `${cast.length}${need ? ` · ${need} need image${need === 1 ? '' : 's'}` : ''}`), need ? `${need} of ${cast.length} cast members have no image yet` : 'Every cast member has an image'),
+    item('cast', need ? 'warn' : cast.length ? 'ok' : 'none', 'Cast', h('span', { class: 'rd-cast' }, ...cast.slice(0, 5).map(r => h('i', { style: `background:${KIND_COLORS[r.entity.kind]}`, title: r.entity.name })), `${cast.length}${need ? ` · ${need} missing` : ''}`), need ? `${need} of ${cast.length} cast members have no image yet` : 'Every cast member has an image'),
     item('video', edited ? 'warn' : 'ok', 'Prompt', edited ? 'edited' : 'auto', edited ? 'You edited this shot’s prompt; your text is used' : 'The prompt is composed from the cast, camera and story'),
     item('video', vids ? (older === vids ? 'warn' : 'ok') : 'none', 'Video', vids ? (older === vids ? 'older' : `✓${vids > 1 ? ` ${vids}` : ''}`) : '–', vids ? `${vids} generated video${vids === 1 ? '' : 's'}${older ? `; ${older === vids ? (vids === 1 ? 'it was' : 'all were') : `${older} were`} made for an earlier blocking and do not match the blockout` : ''}` : 'No video yet: Generate video (bottom of this panel)'));
   readinessFade();
   renderActionBar();
 }
-/** Action bar: shot number, blockout state and cost on the left; Preview and Generate on the right. */
+// Keep the primary route consistent when only the compact action bar is visible.
+const preferBlockout = () => !DEMO && (noCloudKey() || !genCache || genCache.paidExecutionEnabled === false);
+/** Shot controls. Generation stays available to inspect models and setup. */
 function renderActionBar() {
   const s = shot(); if (!s) return;
   const idx = project.shots.indexOf(s), stale = blockoutOld(s);
   if (!genCache) loadGen();
   const model: any = genCache ? shotModel(s) : null, keyless = !!model && noCloudKey() && !isLocalModel(model.id), rate = keyless ? undefined : model?.pricing?.ratePerSecond as number | undefined, secs = clipSeconds(model, s);
   const state = s.render ? (stale ? 'blockout changed' : 'blockout ready') : starterBlockout(project, s) ? 'starter blockout' : 'no blockout yet';
-  actHint.replaceChildren(h('strong', {}, `Shot ${String(idx + 1).padStart(2, '0')}`), h('span', { class: `act-state ${s.render ? (stale ? 'warn' : 'ok') : 'none'}`, ...(stale ? { title: blockoutWhy(s) } : {}) }, state), ...(rate ? [h('span', { class: 'act-cost' }, `≈ $${(rate * secs).toFixed(2)}`)] : keyless ? [h('span', { class: 'act-cost', title: NO_KEY }, 'no Cloud key')] : []));
+  actHint.replaceChildren(h('strong', {}, `Shot ${String(idx + 1).padStart(2, '0')}`), h('span', { class: `act-state ${s.render ? (stale ? 'warn' : 'ok') : 'none'}`, ...(stale ? { title: blockoutWhy(s) } : {}) }, state), ...(rate ? [h('span', { class: 'act-cost' }, `≈ $${(rate * secs).toFixed(2)}`)] : []));
   actHint.title = `${s.title} · ${s.duration}s · ${state}${rate ? ` · about $${(rate * secs).toFixed(2)} to generate (${secs}s clip)` : ''}`;
-  const ready = !!s.render && !stale;
-  renderBtn.textContent = ready ? 'Generate video ▸' : s.render ? 'Remake blockout…' : 'Make blockout…';
-  renderBtn.classList.toggle('cta', ready); // Generate is the one primary; making a blockout is a secondary step
-  renderBtn.title = ready ? 'Generate this shot’s video from its blockout' : `${s.render ? 'Remake' : 'Make'} the camera blockout, then generate this shot’s video`;
+  const ready = blockoutCurrent(s);
+  const label = ready ? 'View blockout…' : s.render ? 'Remake blockout…' : 'Make blockout…';
+  textIfChanged(captureBtn, label);
+  captureBtn.title = DEMO ? 'Use the local app to record a blockout' : ready ? 'Review the saved clip in Cut or record a new version' : 'Save the camera move locally as a playable clip';
+  const local = preferBlockout() || !ready;
+  captureBtn.classList.toggle('cta', !DEMO && local);
+  renderBtn.classList.toggle('cta', !DEMO && !local);
   renderSteps();
 }
 /** Top bar: step counts, the status strip and the one primary action for the current step. */
 function renderSteps() {
   if (!project) return;
-  const n = project.scene.entities.filter(e => e.shape !== 'group').length, shots = project.shots.length, vids = (project.assets || []).filter(a => a.kind === 'workflow-result').length;
+  const n = project.scene.entities.filter(e => e.shape !== 'group').length, shots = project.shots.length;
+  const cut = sequence.timeline(), vids = cut.list.length;
   stepBtns.build.querySelector('.st-count')!.textContent = `${n} object${n === 1 ? '' : 's'}`;
   stepBtns.shoot.querySelector('.st-count')!.textContent = `${shots} shot${shots === 1 ? '' : 's'}`;
-  stepBtns.cut.querySelector('.st-count')!.textContent = `${vids} video${vids === 1 ? '' : 's'}`;
+  stepBtns.cut.querySelector('.st-count')!.textContent = `${vids} clip${vids === 1 ? '' : 's'}`;
   const s = shot(), stale = blockoutOld(s);
   const cast = castRows(project, s).filter(r => r.inCast && r.entity.kind !== 'environment'), castNeed = cast.filter(r => !objectLooks(project, r.entity.id).length).length;
-  const st = stepStatus(step, project, s, { stale, videos: shotVideos(s.id).length, castNeed, castTotal: cast.length, bundled: !!starterBlockout(project, s) }), text = st.parts.join(' · ');
+  const st = stepStatus(step, project, s, { stale, cut: { count: cut.count, playable: vids }, videos: shotVideos(s.id).length, castNeed, castTotal: cast.length, bundled: !!starterBlockout(project, s) }), text = st.parts.join(' · ');
   const tip = step === 'shoot' ? [st.parts[0], s.title, ...st.parts.slice(1)].join(' · ') : text; // the title is off the strip, not the tooltip
   if (topStatus.title !== tip) { topStatus.title = tip; topStatus.replaceChildren(h('span', { class: 'ts-long' }, text), h('span', { class: 'ts-short', 'aria-hidden': 'true' }, st.short)); }
   const def = genCache ? shotModel(s) : null, slots = keyFrameSlots(def as any, VIDEO_PRICES), frames = s.references.filter(r => r.role === 'frame');
-  const a = stepAction(step, { castNeed, objectCount: project.scene.entities.length, keyFrames: slots.length ? (slots.includes('end') ? 'start+end' : 'start') : false, hasStart: frames.some(r => r.note === 'key frame start' || !r.note), hasEnd: frames.some(r => r.note === 'key frame end'), ...exportState });
+  const localStep = preferBlockout() ? (blockoutCurrent(s) ? 'review' : s.render ? 'remake' : 'make') : undefined;
+  const a = stepAction(step, { localStep, castNeed, objectCount: project.scene.entities.length, keyFrames: slots.length ? (slots.includes('end') ? 'start+end' : 'start') : false, hasStart: frames.some(r => r.note === 'key frame start' || !r.note), hasEnd: frames.some(r => r.note === 'key frame end'), ...exportState });
   topGo.textContent = a.label; topGo.title = a.title; topGo.disabled = a.disabled; topGo.dataset.kind = a.kind;
-  topGo.onclick = () => a.kind === 'add' ? (collapsed.rail && setCollapsed('rail', false), addMenu.hidden = false, addMenu.querySelector<HTMLButtonElement>('button')?.focus()) : a.kind === 'looks' ? openLooks() : a.kind === 'still' ? openStill(a.at || 'start') : a.kind === 'video' ? openRender() : sequence.exportFilm();
+  topGo.onclick = () => a.kind === 'add' ? (collapsed.rail && setCollapsed('rail', false), addMenu.hidden = false, addMenu.querySelector<HTMLButtonElement>('button')?.focus()) : a.kind === 'looks' ? openLooks() : a.kind === 'still' ? openStill(a.at || 'start') : a.kind === 'capture' ? openLocalCapture() : a.kind === 'review' ? reviewBlockout(s) : a.kind === 'video' ? openRender() : sequence.exportFilm();
 }
 let exportState = { exportOk: false, exportReason: '', exportBusy: false };
 /** Open the storyboard composer for a still at the start or end of the shot (the top bar's Generate still). */
@@ -1037,22 +1107,31 @@ function restoreSpot(root: HTMLElement, spot: { name: string; n: number } | null
   const twins = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(x => spotName(x) === spot.name);
   (twins[spot.n] ?? twins[0])?.focus({ preventScroll: true });
 }
+const story = storyEditor((id, field, value, previous) => runEntry({
+  label: `Edit shot ${field}`,
+  redo: [{ op: 'update_shot', id, patch: { [field]: value } }],
+  undo: [{ op: 'update_shot', id, patch: { [field]: previous } }],
+}), DEMO ? undefined : window);
 function renderShotPane() {
   const key = `${shotId}|${project.revision}`;
   if (shotPane.dataset.shot === key) return;
-  shotPane.dataset.shot = key;
+  const sameShot = shotPane.dataset.owner === shotId;
+  shotPane.dataset.shot = key; shotPane.dataset.owner = shotId;
   rigExplainer?.dispose();
   // The rebuild detaches the object pane (re-placed below); keep typing there intact, e.g. during a refgen poll.
   const held = objectPane.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
   const spot = held ? null : focusSpot(shotPane);
+  const active = document.activeElement;
+  const writing = sameShot && !held && shotPane.contains(active) && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)
+    && active.matches('[data-shot-text]') ? active : null;
   const caret = held instanceof HTMLInputElement || held instanceof HTMLTextAreaElement ? [held.selectionStart, held.selectionEnd] : null;
   const s = shot(), idx = project.shots.indexOf(s);
   const title = h('input', { class: 'field', value: s.title, maxlength: 120, 'aria-label': 'Shot title' });
-  title.onchange = () => void edit([{ op: 'update_shot', id: s.id, patch: { title: title.value } }]);
-  const desc = h('textarea', { class: 'field', rows: 4, spellcheck: false, placeholder: 'What happens in this shot? Mention objects with @handle, e.g. @runner sprints past @car.', 'aria-label': 'Shot description' }, s.description);
-  desc.onchange = () => void edit([{ op: 'update_shot', id: s.id, patch: { description: desc.value } }]);
+  const desc = h('textarea', { class: 'field', rows: 4, maxlength: 4000, spellcheck: false, placeholder: 'What happens in this shot? Mention objects with @handle, e.g. @runner sprints past @car.', 'aria-label': 'Shot description' }, s.description);
+  story.rebuild();
+  const titleStatus = story.bind(s, 'title', title), descStatus = story.bind(s, 'description', desc);
+  const draft = writing?.dataset.shotText === 'title' ? title : desc;
   const descBox = semanticText(desc);
-  const handles = h('div', { class: 'chips', style: 'padding:0' }, ...project.scene.entities.filter(e => e.kind !== 'environment').slice(0, 8).map(e => h('button', { type: 'button', onclick: () => { desc.setRangeText('@' + handleOf(e.name) + ' ', desc.selectionStart, desc.selectionEnd, 'end'); desc.focus(); } }, '@' + handleOf(e.name))));
   const local = (patch: Partial<Shot['camera']>) => { Object.assign(s.camera, patch); scene.sync(project, s); renderTransport(); };
   const commit = (patch: Partial<Shot['camera']>) => void edit([{ op: 'update_shot', id: s.id, patch: { camera: patch } }]);
   const move = h('select', { class: 'field', 'aria-label': 'Camera move' }, ...Object.entries(MOVES).filter(([k]) => k !== 'custom' || s.camera.move === 'custom').map(([k, v]) => h('option', { value: k, selected: k === s.camera.move }, v)));
@@ -1083,7 +1162,7 @@ function renderShotPane() {
     h('div', { class: 'facts' }, 'Frames', h('b', {}, `${rendered.frameCount} @ 24 fps`), 'Duration', h('b', {}, `${Number(rendered.duration).toFixed(2)}s`), 'Size', h('b', {}, `${rendered.width}×${rendered.height}`))) : null;
   shotPane.replaceChildren(
     section('story', 'Story', h('span', { class: 'sec-meta' }, `Shot ${String(idx + 1).padStart(2, '0')}`, h('button', { class: 'btn ghost sm', type: 'button', disabled: project.shots.length < 2, title: 'Delete this shot', onclick: () => { requestDeleteShot(s); } }, 'Delete')),
-      h('div', { class: 'block' }, title, descBox)),
+      h('div', { class: 'block' }, title, titleStatus, descBox, descStatus)),
     section('cast', 'Cast', h('span', { class: 'sec-dots' }, ...rows.slice(0, 6).map(r => h('i', { style: `background:${KIND_COLORS[r.entity.kind]}` })), `${rows.length}`), castBlock(s)),
     section('camera', 'Camera', describeCamera(s, project.scene.entities),
       h('div', { class: 'block' },
@@ -1121,8 +1200,11 @@ function renderShotPane() {
   renderReadiness();
   placeObjectPane();
   restoreSpot(shotPane, spot);
+  if (writing && document.activeElement === draft) {
+    draft.setSelectionRange(writing.selectionStart, writing.selectionEnd, writing.selectionDirection ?? 'none');
+    draft.scrollTop = writing.scrollTop;
+  }
   if (held?.isConnected && document.activeElement !== held) { held.focus({ preventScroll: true }); if (caret) try { (held as HTMLInputElement).setSelectionRange(caret[0], caret[1]); } catch {} }
-  shotPane.addEventListener('focusout', () => setTimeout(() => { if (!shotPane.contains(document.activeElement) && !objectPane.contains(document.activeElement)) renderShotPane(); }, 0), { once: true });
 }
 
 function refCard(s: Shot, r: Reference) {
@@ -1275,21 +1357,24 @@ function resultsBlock(s: Shot): Node[] {
       h('div', { class: 'vid-meta' }, h('span', {}, (a.source.workflow || 'Video').split(' ·')[0]), h('span', { class: 'muted' }, `${a.duration != null ? Number(a.duration).toFixed(1) : '—'}s · ${a.width}×${a.height} · ${new Date(a.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`),
         h('button', { class: 'linklike', type: 'button', title: 'Compare the video with its blockout', onclick: () => { setStep('cut'); sequence.open(s.id, 'compare'); } }, 'Compare')))))];
 }
+let libraryOpen = 0;
 async function openAssets(initial: 'all' | 'cut' | 'render' | 'result' | 'look' | 'ref' | 'shared' = 'all') {
-  document.getElementById('assets-dialog')?.remove();
+  const request = ++libraryOpen;
+  document.querySelector<HTMLDialogElement>('#assets-dialog[open]')?.close();
   let assets: Asset[] = [], library: LibraryCard[] = [];
   try { assets = (await api(`director/assets?id=${projectId}`)).assets; } catch (e) { toast((e as Error).message, true); }
   if (!DEMO) try { library = (await api('director/library')).assets; } catch (e) { toast((e as Error).message, true); }
+  if (request !== libraryOpen) return;
   const shotLabel = (id: string) => { const i = project.shots.findIndex(x => x.id === id); return i < 0 ? 'Removed shot' : `Shot ${String(i + 1).padStart(2, '0')} · ${project.shots[i].title}`; };
   type Item = { kind: 'cut' | 'render' | 'result' | 'look' | 'ref' | 'shared'; title: string; sub: string; url: string; video: boolean; created: string; meta: string; actions: Node[]; badge?: string; thumb?: Node };
   const items: Item[] = [
     ...assets.map(a => ({
       kind: a.kind === 'camera-render' ? 'render' as const : a.kind === 'edit' ? 'cut' as const : 'result' as const,
-      title: a.kind === 'camera-render' ? `Blockout v${a.version ?? 1}` : a.kind === 'edit' ? `Film v${a.version ?? 1} · ${a.source.clips?.length ?? 0} clips` : (a.source.workflow || 'Video').split(' ·')[0],
+      title: a.kind === 'camera-render' ? `Blockout v${a.version ?? 1}` : a.kind === 'edit' ? `Film v${a.version ?? 1} · ${a.source.clips?.length ?? 0} clip${a.source.clips?.length === 1 ? '' : 's'}` : (a.source.workflow || 'Video').split(' ·')[0],
       sub: (a.kind === 'edit' ? 'Whole film' : shotLabel(a.shotId!)) + (a.imported ? ' · imported' : ''), url: assetUrl(a), video: a.mime.startsWith('video/'), created: a.createdAt,
       meta: `${a.frameCount ?? '—'}f · ${a.duration != null ? Number(a.duration).toFixed(2) : '—'}s · ${a.width}×${a.height}`,
       actions: [h('a', { class: 'btn sm', href: assetUrl(a), download: `${a.id}.${a.file.split('.').pop()}` }, 'Download'),
-        a.kind === 'workflow-result' && a.shotId ? h('button', { class: 'btn sm', type: 'button', onclick: () => { document.getElementById('assets-dialog')?.remove(); setStep('cut'); sequence.open(a.shotId!, 'compare'); } }, 'Compare') : null].filter(Boolean) as Node[],
+        a.kind === 'workflow-result' && a.shotId ? h('button', { class: 'btn sm', type: 'button', onclick: () => { dlg.close(); setStep('cut'); sequence.open(a.shotId!, 'compare'); } }, 'Compare') : null].filter(Boolean) as Node[],
     })),
     ...(project.scene.references || []).filter(r => entity(r.entityId)).map(r => ({ kind: 'look' as const, title: r.name, sub: `Cast image · ${entity(r.entityId)?.name || 'object'}${entity(r.entityId)?.look === r.id ? ' · primary' : ''}`, url: refUrl(r), video: false, created: r.createdAt, meta: r.generated ? `✦ ${r.generated.model.split(' (')[0]} · seed ${r.generated.seed}` : 'uploaded', actions: [h('a', { class: 'btn sm', href: refUrl(r), download: r.file }, 'Download')] })),
     ...project.shots.flatMap(s => s.references.map(r => ({ kind: 'ref' as const, title: r.name, sub: `${shotLabel(s.id)} · ${r.role}`, url: refUrl(r), video: false, created: r.createdAt, meta: entity(r.entityId) ? `→ ${entity(r.entityId)!.name}` : 'not linked', actions: [h('a', { class: 'btn sm', href: refUrl(r), download: r.file }, 'Download')] }))),
@@ -1302,33 +1387,51 @@ async function openAssets(initial: 'all' | 'cut' | 'render' | 'result' | 'look' 
   const labels = { all: 'All', result: 'Videos', cut: 'Films', look: 'Cast images', render: 'Blockouts', ref: 'Shot images', ...(DEMO ? {} : { shared: 'Shared assets' }) } as Record<Item['kind'] | 'all', string>;
   let filter = (labels[initial] ? initial : 'all') as keyof typeof labels;
   const grid = h('div', { class: 'asset-grid' });
-  const seg = h('div', { class: 'seg' });
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Library filter' });
   const own = items.filter(i => i.kind !== 'shared');
   const note = h('p', { class: 'note', style: 'margin:0' });
+  const previews = videoPreviews();
+  const preview = (i: Item) => previews.attach(h('video', { 'aria-label': i.title, muted: true, loop: true, playsinline: true, preload: 'metadata', controls: true }), i.url);
+  const filters = (Object.keys(labels) as (keyof typeof labels)[]).map(k => {
+    const n = k === 'all' ? own.length : items.filter(i => i.kind === k).length;
+    const button = h('button', { type: 'button', onclick: () => { if (filter !== k) { filter = k; draw(); } } }, `${labels[k]} · ${n}`);
+    seg.append(button);
+    return { k, button };
+  });
   const draw = () => {
-    seg.replaceChildren(...(Object.keys(labels) as (keyof typeof labels)[]).map(k => h('button', { type: 'button', class: k === filter ? 'on' : '', onclick: () => { filter = k; draw(); } }, `${labels[k]} · ${k === 'all' ? own.length : items.filter(i => i.kind === k).length}`)));
-    note.textContent = filter === 'shared' ? 'Shared assets live in this computer’s library, outside any project: save an object with Save to library, then place it in any project. Export makes one .zip to share; Import asset… takes one in.' : 'Everything here lives in this project’s own folder, so exporting it carries videos, films, blockouts and images together.';
+    previews.release();
+    for (const { k, button } of filters) {
+      button.classList.toggle('on', k === filter);
+      button.setAttribute('aria-pressed', String(k === filter));
+    }
+    note.textContent = filter === 'shared' ? 'Shared assets live on this computer. Place copies an asset into this project. Export or import a ZIP to share it.' : 'Export project includes the scene and its media. Shared assets stay separate until placed.';
     const shown = filter === 'all' ? own : items.filter(i => i.kind === filter);
     grid.replaceChildren(...(shown.length ? shown.map(i => h('div', { class: 'asset' },
-      i.thumb ?? (i.video ? h('video', { 'aria-label': i.title, src: i.url, muted: true, loop: true, playsinline: true, preload: 'metadata', controls: true }) : h('img', { src: i.url, alt: i.title, loading: 'lazy' })),
+      i.thumb ?? (i.video ? preview(i) : h('img', { src: i.url, alt: i.title, loading: 'lazy' })),
       h('div', { class: 'a-body' },
-        h('div', { class: 'a-title' }, h('span', { class: `badge ${i.kind === 'render' || i.kind === 'cut' ? 'render' : i.kind === 'result' ? 'result' : 'look'}` }, i.badge ?? labels[i.kind].replace(/s$/, '')), h('span', { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, i.title)),
+        h('div', { class: 'a-title' }, h('span', { class: `badge ${i.kind === 'render' || i.kind === 'cut' ? 'render' : i.kind === 'result' ? 'result' : 'look'}` }, i.badge ?? labels[i.kind].replace(/s$/, '')), h('span', { title: i.title, style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, i.title)),
         h('span', { class: 'muted' }, i.sub),
         h('span', { class: 'a-meta' }, `${i.meta} · ${new Date(i.created).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`),
         h('div', { class: 'a-actions' }, ...i.actions)))) : [h('div', { class: 'empty-state', style: 'grid-column:1/-1' }, filter === 'shared' ? 'No shared assets yet. Select an object and use Save to library under Appearance.' : 'Nothing here yet.')]));
   };
-  draw();
   // A .previs-asset.zip someone shared: into this computer's library, then shown under Shared assets.
   const assetFile = h('input', { type: 'file', accept: '.zip,application/zip', hidden: true, onchange: async (ev: Event) => {
     const f = (ev.target as HTMLInputElement).files?.[0]; if (!f) return;
-    try { const r = await fetch('/api/director/library/import-zip', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f }); const data = await r.json(); if (!r.ok) throw Error(data.error); toast(data.text); void openAssets('shared'); }
+    try { const r = await fetch('/api/director/library/import-zip', { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: f }); const data = await r.json(); if (!r.ok) throw Error(data.error); toast(data.text); if (dlg.open) void openAssets('shared'); }
     catch (e) { toast((e as Error).message, true); }
   } });
   const importAsset = h('span', {}, assetFile, h('button', { class: 'btn sm', type: 'button', title: 'Add a shared .previs-asset.zip to this computer’s library', onclick: () => assetFile.click() }, 'Import asset…'));
   const dlg = h('dialog', { class: 'assets', id: 'assets-dialog', 'aria-labelledby': 'assets-title' },
-    h('div', { class: 'dialog-head' }, h('h2', { id: 'assets-title' }, `Library · ${project.title}`), h('button', { class: 'btn sm', type: 'button', title: 'Every cast member’s image and the project style in one board', onclick: () => { dlg.close(); openLooks(); } }, 'Cast images'), DEMO ? null : h('a', { class: 'btn sm', href: `/api/director/export?id=${project.id}`, download: '' }, 'Export project (.zip)'), DEMO ? null : importAsset, h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
-    h('div', { class: 'assets-body' }, seg, note, grid));
-  document.body.append(dlg); dlg.showModal();
+    h('div', { class: 'dialog-head' }, h('h2', { id: 'assets-title', title: project.title }, `Library · ${project.title}`),
+      h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
+    h('div', { class: 'assets-body' },
+      h('div', { class: 'assets-actions' },
+        h('button', { class: 'btn sm', type: 'button', title: 'Manage cast images and project style', onclick: () => { dlg.close(); openLooks(); } }, 'Cast images'),
+        DEMO ? null : h('a', { class: 'btn sm', href: `/api/director/export?id=${project.id}`, download: '' }, 'Export project (.zip)'),
+        DEMO ? null : importAsset),
+      seg, note, grid));
+  dlg.addEventListener('close', () => { previews.release(); dlg.remove(); }, { once: true });
+  document.body.append(dlg); dlg.showModal(); draw();
 }
 
 // ---------- Shared assets (server/previs/library.mjs) ----------
@@ -1345,7 +1448,7 @@ async function placeFromLibrary(a: LibraryCard) {
     apply(r.project);
     undoStack.push({ label: `Place @${r.handle}`, redo: r.ops.filter((o: { op: string }) => o.op === 'add_entity'), undo: [...r.entityIds].reverse().map((id: string) => ({ op: 'remove_entity', id })) });
     renderUndo();
-    document.getElementById('assets-dialog')?.remove();
+    document.querySelector<HTMLDialogElement>('#assets-dialog[open]')?.close();
     if (step === 'cut') setStep('build');
     select(r.root); toast(r.text);
   } catch (e) { toast((e as Error).message, true); }
@@ -1527,10 +1630,10 @@ function renderObjectPane() {
   const prompt = h('textarea', { class: 'field', rows: 5, 'aria-label': 'Look prompt' }, form.prompt);
   prompt.oninput = () => { form.prompt = prompt.value; form.edited = true; editedTag.hidden = false; };
   const editedTag = h('span', { class: 'ob-edited', hidden: !form.edited }, 'edited');
-  const viewChips = h('div', { class: 'ob-views', role: 'radiogroup', 'aria-label': 'View' }, ...Object.entries(views).map(([k, label]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(k === form.view), class: k === form.view ? 'on' : '', onclick: () => { form.view = k; form.edited = false; rerender(); } }, label)));
+  const viewChips = h('div', { class: 'ob-views', role: 'radiogroup', 'aria-label': 'View', onkeydown: groupKey }, ...Object.entries(views).map(([k, label]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(k === form.view), tabindex: k === form.view ? 0 : -1, class: k === form.view ? 'on' : '', onclick: () => { form.view = k; form.edited = false; rerender(); } }, label)));
   const presetSel = h('select', { class: 'field', 'aria-label': 'Model' }, ...refgen.presets.map(p => h('option', { value: p.id, selected: p.id === form.presetId }, `${p.title}${p.backend === 'cloud' ? ' · Cloud' : ''}`)));
   presetSel.onchange = () => { form.presetId = presetSel.value; localStorage.setItem('previs.looks.model', presetSel.value); rerender(); };
-  const aspect = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Aspect' }, ...['1:1', '3:4', '4:3', '16:9'].map(a => h('button', { type: 'button', class: a === form.aspect ? 'on' : '', onclick: () => { form.aspect = a; form.edited = true; rerender(); } }, a)));
+  const aspect = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Aspect', onkeydown: groupKey }, ...['1:1', '3:4', '4:3', '16:9'].map(a => h('button', { type: 'button', role: 'radio', 'aria-checked': String(a === form.aspect), tabindex: a === form.aspect ? 0 : -1, class: a === form.aspect ? 'on' : '', onclick: () => { form.aspect = a; form.edited = true; rerender(); } }, a)));
   const count = h('select', { class: 'field', 'aria-label': 'Images' }, ...[1, 2, 3, 4].map(n => h('option', { value: n, selected: n === form.count }, `${n} image${n > 1 ? 's' : ''}`)));
   count.onchange = () => { form.count = Number(count.value); quoteBtn.textContent = `Review quote${estLabel(form.presetId, form.count)}`; };
   const seed = h('input', { class: 'field', type: 'number', min: 0, value: form.seed, 'aria-label': 'Seed' });
@@ -1767,25 +1870,37 @@ async function importDropped(files: File[], at: Vec3 | null) {
 }
 
 // ---------- Playback ----------
+let playbackFrame: number | null = null;
+function suspendPreviews() {
+  if (playing) togglePlay(false);
+  sequence.suspend();
+}
+document.addEventListener('toggle', event => {
+  if (event.target instanceof HTMLDialogElement && event.target.open) suspendPreviews();
+}, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) suspendPreviews(); });
 function togglePlay(force?: boolean) {
   playing = force ?? !playing;
   if (playing && playhead >= shot().duration - 0.001) playhead = 0;
+  if (playing && playbackFrame === null) playbackFrame = requestAnimationFrame(tick);
   lastTick = performance.now(); renderTransport();
 }
 function tick(now: number) {
+  playbackFrame = null;
   if (playing) {
-    playhead = Math.min(shot().duration, playhead + (now - lastTick) / 1000);
-    if (playhead >= shot().duration) playing = false;
-    scene.setPlayhead(playhead); renderTransport();
+    const s = shot();
+    playhead = Math.min(s.duration, playhead + Math.max(0, now - lastTick) / 1000);
+    if (playhead >= s.duration) playing = false;
+    scene.setPlayhead(playhead);
+    if (playing) { renderPlayback(s); highlightKeys(s.start || 0); } else renderTransport();
   }
-  lastTick = now; requestAnimationFrame(tick);
+  lastTick = now; if (playing) playbackFrame = requestAnimationFrame(tick);
 }
-requestAnimationFrame(tick);
 playBtn.onclick = () => togglePlay();
 previewBtn.onclick = () => { if (playing) { togglePlay(false); return; } setView('camera'); playhead = 0; togglePlay(true); };
 scrub.oninput = () => { playhead = Number(scrub.value); playing = false; scene.setPlayhead(playhead); renderTransport(); renderInspector(); };
 monitor.onclick = () => setView('camera');
-monitor.onkeydown = ev => { if (ev.key === 'Enter') setView('camera'); };
+monitor.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); setView('camera'); } };
 titleInput.onchange = () => void edit([{ op: 'set_project', patch: { title: titleInput.value } }]);
 
 // ---------- Keyframes ----------
@@ -1815,13 +1930,13 @@ function jumpKey(dir: 1 | -1) {
   if (next === undefined) return toast(dir > 0 ? 'No later keyframe in this shot' : 'No earlier keyframe in this shot');
   playing = false; playhead = Math.max(0, Math.min(s.duration, next - start)); scene.setPlayhead(playhead); renderTransport(); renderInspector();
 }
+function highlightKeys(start: number) {
+  keyTrack.querySelectorAll<HTMLElement>('[data-time]').forEach(el => el.classList.toggle('on', Math.abs(start + playhead - Number(el.dataset.time)) <= KEY_EPS));
+}
 function renderKeyTrack() {
   const s = shot(), start = s.start || 0, times = selectionKeyTimes();
   const sig = JSON.stringify([s.id, start, s.duration, selection.ids, times]);
-  if (keyTrack.dataset.sig === sig) {
-    keyTrack.querySelectorAll<HTMLElement>('[data-time]').forEach(el => el.classList.toggle('on', Math.abs(start + playhead - Number(el.dataset.time)) <= KEY_EPS));
-    return;
-  }
+  if (keyTrack.dataset.sig === sig) { highlightKeys(start); return; }
   keyTrack.dataset.sig = sig;
   keyTrack.replaceChildren(...times.filter(t => t >= start - KEY_EPS && t <= start + s.duration + KEY_EPS).map(t => {
     const on = Math.abs(start + playhead - t) <= KEY_EPS;
@@ -1868,7 +1983,7 @@ async function commitTransforms(changes: TransformChange[], label: string) {
 }
 function setTransformMode(m: ModalMode) {
   scene.setTransformMode(m);
-  modeButtons.forEach((b, i) => { const on = (['translate', 'rotate', 'scale'] as ModalMode[])[i] === m; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); });
+  modeButtons.forEach((b, i) => { const on = (['translate', 'rotate', 'scale'] as ModalMode[])[i] === m; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
 }
 let snapPref = localStorage.getItem('previs.snap') === '1';
 let inspectorCollapsed = localStorage.getItem('previs.inspectorCollapsed') !== '0';
@@ -2000,6 +2115,7 @@ function setMonitor(open: boolean) {
   monToggle.setAttribute('aria-pressed', String(open));
   monToggle.replaceChildren(open ? h('span', { 'aria-hidden': 'true' }, '–') : h('span', {}, h('i', { class: 'rec-dot' }), 'Shot monitor'));
   monToggle.title = open ? 'Hide the shot monitor' : 'Show the shot monitor';
+  monToggle.setAttribute('aria-label', monToggle.title);
   scene.markDirty();
 }
 monToggle.onclick = ev => { ev.stopPropagation(); setMonitor(!monOpen); };
@@ -2012,7 +2128,19 @@ window.addEventListener('keyup', ev => { if (ev.key === 'Control') scene.setCtrl
 window.addEventListener('blur', () => scene.setCtrl(false));
 document.addEventListener('keydown', ev => {
   const mod = ev.ctrlKey || ev.metaKey, k = ev.key.toLowerCase(), target = ev.target as HTMLElement;
-  if (mod && k === 's') { ev.preventDefault(); toast('Saved — every change is saved automatically'); return; }
+  if (ev.defaultPrevented || ev.isComposing || !project) return;
+  if (mod && k === 's') {
+    ev.preventDefault();
+    if (document.querySelector('dialog[open]')) return;
+    if (DEMO) { toast('Read-only demo. Changes are not saved.'); return; }
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      target.blur(); // commit through the control's normal change or blur handler
+    }
+    queueMicrotask(() => toast(editsInFlight ? 'Saving project changes…' : story.hasDrafts()
+      ? 'A shot has unsaved text. Review Story before leaving.' : 'Project edits save automatically. Check any draft before leaving.'));
+    return;
+  }
+  if (document.querySelector('dialog[open]')) return;
   const typing = Boolean(target.closest?.('input, textarea, select, [contenteditable="true"]'));
   if (mod && (k === 'z' || k === 'y') && !typing) { ev.preventDefault(); if (k === 'y' || ev.shiftKey) void redo(); else void undo(); return; }
   if (wsMode === 'sequence') return; // scene shortcuts are off while the Sequence view is showing
@@ -2024,6 +2152,7 @@ document.addEventListener('keydown', ev => {
   if (targetConsumesKey(ev.target, ev.key)) return;
   if (ev.key === 'Escape') { if (!flyMenu.hidden) flyMenu.hidden = true; else if (!helpMenu.hidden) helpMenu.hidden = true; else if (!addPopup.hidden) addPopup.hidden = true; else if (!helpCard.hidden) helpCard.hidden = true; else if (scene.view() === 'camera') setView('set'); return; }
   if (ev.key === '?') { renderHelp(); helpCard.hidden = !helpCard.hidden; return; }
+  if (mod && !ev.altKey && k === 'g' && selection.ids.length) { ev.preventDefault(); if (ev.shiftKey) void ungroupSelection(); else void groupSelection(); return; }
   if (mod && k === 'd') { ev.preventDefault(); void duplicateSelection(); return; }
   if (ev.altKey && !mod && ev.code === 'KeyI') { ev.preventDefault(); deleteKeysHere(); return; }
   if (mod || ev.altKey) {
@@ -2041,7 +2170,6 @@ document.addEventListener('keydown', ev => {
   if (ev.key === ' ') { ev.preventDefault(); togglePlay(); return; }
   if (k === 'c') { setView(scene.view() === 'set' ? 'camera' : 'set'); return; }
   if (k === 'i') { ev.preventDefault(); insertKeys(); return; }
-  if ((ev.ctrlKey || ev.metaKey) && k === 'g') { ev.preventDefault(); if (ev.shiftKey) void ungroupSelection(); else void groupSelection(); return; }
   if (['g', 'r', 's'].includes(k)) { if (selection.size && scene.view() === 'set') { ev.preventDefault(); scene.beginModal(k === 'g' ? 'translate' : k === 'r' ? 'rotate' : 'scale'); } return; }
   if (k === 'x' || ev.key === 'Delete' || ev.key === 'Backspace') { if (selection.size) { ev.preventDefault(); requestDelete(); } return; }
 });
@@ -2049,58 +2177,91 @@ document.addEventListener('keydown', ev => {
 // ---------- Render hand-off ----------
 // Render a shot's camera video at a fixed 24 fps and record it on the shot (the source every workflow receives).
 async function captureShotVideo(s: Shot, o: CaptureOptions) {
-  return captureVideo({ api, scene, project: () => project, entity, signature, select: x => { if (shotId !== x.id) selectShot(x.id); }, apply }, s, o);
+  return captureVideo({ api, scene, project: () => project, entity, signature, select: x => { if (shotId !== x.id) selectShot(x.id); }, selectedShotId: () => shotId, apply }, s, o);
 }
+function reviewBlockout(s: Shot) {
+  setStep('cut'); sequence.open(s.id, 'blockout', s.render?.assetId);
+  focusStep();
+}
+function openLocalCapture() {
+  if (DEMO) return;
+  togglePlay(false);
+  openBlockout({
+    shot,
+    clip: s => {
+      const asset = blockoutCurrent(s) && project.assets?.find(a => a.kind === 'camera-render' && a.id === s.render?.assetId && a.shotId === s.id);
+      return asset ? assetUrl(asset) : undefined;
+    },
+    still: s => scene.capture(s.duration / 2, 640, 360, 'image/jpeg', 0.85),
+    capture: (s, o) => captureShotVideo(s, { ...o, prompt: shotPrompt(project, s, 'video') }),
+    review: reviewBlockout,
+  });
+}
+captureBtn.onclick = openLocalCapture;
 renderBtn.onclick = () => openRender();
 function openRender() {
-  document.getElementById('render-dialog')?.remove();
-  playing = false;
+  if (document.getElementById('render-dialog')) return;
+  togglePlay(false);
   // `s` follows the project: making the blockout saves a new project, and the quote has to see the shot with its new render.
   let s = shot(); const idx = project.shots.indexOf(s);
   let width = 1280, height = 720;
-  const frames = () => Math.min(120, Math.max(2, Math.round(s.duration * 24)));
+  const frames = () => blockoutFrameCount(s.duration);
   // The visual: blockout ↔ start still on one frame when the shot has a start still, else the blockout itself.
   const start = [...s.references].reverse().find(r => r.role === 'frame' && (r.note === 'key frame start' || !r.note)) || null;
   const seam = start ? beforeAfter({ before: scene.capture(0, 1280, 720, 'image/jpeg', 0.85), after: refUrl(start), kind: 'image', labels: ['Blockout', 'Start still'], sweep: 'once', alt: 'The blockout’s first frame on the left and the start still on the right. Drag the seam or use the arrow keys.' }) : null;
-  const preview = seam || h('img', { alt: 'Shot camera preview', src: scene.capture(s.duration / 2, 1280, 720, 'image/jpeg', 0.85) });
+  const clipPreview = () => {
+    const asset = project.assets?.find(a => a.kind === 'camera-render' && a.shotId === s.id && a.id === s.render?.assetId);
+    return asset && blockoutCurrent(s) ? h('video', { 'aria-label': 'Blockout video', src: assetUrl(asset), controls: true, muted: true, playsinline: true, preload: 'metadata' }) : null;
+  };
+  const preview = seam || clipPreview() || h('img', { alt: 'Shot camera preview', src: scene.capture(s.duration / 2, 640, 360, 'image/jpeg', 0.85) });
   const media = h('div', { class: 'render-media' }, preview);
   const diagram = h('div', { class: 'rg-diagram' });
   const visual = h('div', { class: 'render-visual' }, media, h('p', { class: 'rg-cam muted' }, describeCamera(s, project.scene.entities)), diagram);
-  // Header row: model · runs on · estimate · Generate. Generate makes the blockout if needed, then quotes; nothing runs before approval.
+  // The header prepares a quote. The separate approval card is the only submit action.
   const hWf = h('select', { class: 'field', 'aria-label': 'Video model' }, h('option', {}, 'Loading models…'));
   const hBackend = h('select', { class: 'field', 'aria-label': 'Runs on' }, h('option', { value: 'cloud' }, 'Comfy Cloud'), h('option', { value: 'local' }, 'Local ComfyUI'));
   const hEst = h('span', { class: 'rg-est mono', title: 'Rate × the seconds the model makes. A partner (paid) model bills even when it runs through Local ComfyUI. The quote shows the exact estimate before anything runs.' }, '');
   // What the blockout clip is to the chosen model: the camera itself, or only the source of the stills that stand in for it.
   const blockoutNote = h('p', {}, 'The grey camera clip: every frame through the shot camera at 24 fps.');
-  const hGo = h('button', { class: 'btn cta', type: 'button', title: 'Make the blockout if needed, then quote. Nothing runs until you approve the quote.' }, 'Generate ▸');
+  const hGo = h('button', { class: 'btn cta', type: 'button', disabled: true }, 'Review quote');
+  const setup = h('button', { class: 'btn sm', type: 'button', hidden: true, onclick: () => openSetup() }, 'Setup');
+  let routeChosen = false, capturing = false, quoting = false, modelsReady = false;
+  const syncActions = () => {
+    const keyless = noCloudKey() && hBackend.value === 'cloud';
+    const busy = capturing || quoting, needsClip = !blockoutCurrent(s);
+    const protectBlender = needsClip && fromBlender(s);
+    hBackend.disabled = hWf.disabled = !modelsReady || busy;
+    capture.disabled = busy || DEMO;
+    close.disabled = capturing;
+    setup.hidden = !keyless;
+    hGo.disabled = busy || DEMO || !modelsReady || !hWf.value || keyless || protectBlender;
+    hGo.textContent = quoting ? 'Preparing…' : capturing ? 'Recording…' : needsClip ? 'Make & quote' : 'Review quote';
+    hGo.title = DEMO ? 'Use the local app to prepare a quote' : protectBlender ? 'Replace the Blender clip explicitly or re-import it first' :
+      keyless ? NO_KEY : needsClip ? 'Make a local blockout, then review the quote. No submission.' : 'Review the model inputs and quote before approving anything';
+  };
   const headModel = () => {
     const st = genCache, def: any = st ? videoChoices(st as any).find(d => d.id === hWf.value) : null; if (!st || !def) return;
     const refs = referenceCapacity(st as any, def.id) ? plannedReferences(project, s, st as any, def.id) : [];
-    const keyless = noCloudKey() && hBackend.value === 'cloud' && !isLocalModel(def.id); // as the bottom bar: no price without a key
-    hEst.textContent = keyless ? 'no Cloud key' : dialogEstimate(def, clipSeconds(def, s), hBackend.value);
+    const keyless = noCloudKey() && hBackend.value === 'cloud';
+    hEst.textContent = keyless ? 'Cloud key needed' : dialogEstimate(def, clipSeconds(def, s), hBackend.value);
     hEst.title = keyless ? NO_KEY : 'Rate × the seconds the model makes. A partner (paid) model bills even when it runs through Local ComfyUI. The quote shows the exact estimate before anything runs.';
     const cam = cameraSourceOf(def);
     blockoutNote.textContent = `The grey camera clip: every frame through the shot camera at 24 fps. ${cam === 'blockout' ? 'This model takes the clip itself: it is the camera.' : cam === 'keyframes' ? 'This model does not take the clip: it moves between the start and end stills made from it, so the move in between is approximate.' : 'This model does not take the clip: it animates one still, so the camera move is approximate.'}`;
     const fig = modelInputsDiagram(def.task, { twoFrames: def.task === 'first-frame' && !!def.inputs?.lastFrame, castImages: refs.length });
     diagram.replaceChildren(fig, h('p', {}, h('b', {}, 'What this model takes. '), fig.querySelector('[aria-label]')?.getAttribute('aria-label') || ''));
   };
-  hWf.addEventListener('change', () => { localStorage.setItem(modelKey(s), hWf.value); hBackend.value = hWf.value.startsWith('wan-') ? 'local' : 'cloud'; headModel(); });
-  hBackend.addEventListener('change', headModel);
-  const fillModels = () => {
-    if (!genCache) return;
-    hWf.replaceChildren(...videoChoices(genCache as any).map(d => h('option', { value: d.id }, modelLabel(d))));
-    const def = shotModel(s); if (def) hWf.value = def.id;
-    hBackend.value = hWf.value.startsWith('wan-') ? 'local' : 'cloud'; headModel();
-  };
-  if (genCache) fillModels(); else void api('generation').then(st => { genCache = st; fillModels(); }).catch(() => { hWf.replaceChildren(h('option', {}, 'Models unavailable')); });
+  // Use the model's suggested route only until the user chooses one. A prompt edit never changes either.
+  const suggestRoute = () => { if (!routeChosen) hBackend.value = isLocalModel(hWf.value) ? 'local' : 'cloud'; };
+  hWf.addEventListener('change', () => { localStorage.setItem(modelKey(s), hWf.value); suggestRoute(); headModel(); syncActions(); });
+  hBackend.addEventListener('change', () => { routeChosen = true; headModel(); syncActions(); });
   const facts = h('div', { class: 'facts' });
   const showFacts = () => facts.replaceChildren('Frames', h('b', {}, `${frames()} @ 24 fps`), 'Duration', h('b', {}, `${(frames() / 24).toFixed(3)}s (shot ${s.duration}s)`), 'Size', h('b', {}, `${width}×${height} · 16:9`));
   showFacts();
   const res = h('div', { class: 'radio-row' },
     ...[[1280, 720], [640, 360]].map(([w, hh]) => { const input = h('input', { type: 'radio', name: 'res', checked: w === 1280 }); input.onchange = () => { width = w; height = hh; showFacts(); }; return h('label', {}, input, `${w}×${hh}`); }));
   const bar = h('i'); const progress = h('div', { class: 'progress', hidden: true }, bar);
-  const status = h('div', { class: 'status-line' });
-  const capture = h('button', { class: 'btn camera', type: 'button' }, s.render ? (fromBlender(s) ? 'Replace Blender clip with viewport' : 'Remake blockout') : 'Make blockout');
+  const status = h('div', { class: 'status-line', role: 'status' });
+  const capture = h('button', { class: 'btn', type: 'button' }, s.render ? (fromBlender(s) ? 'Replace Blender clip with viewport' : 'Remake blockout') : 'Make blockout');
   const prompt = h('textarea', { class: 'field', rows: 5, 'aria-label': 'Render prompt' }, shotPrompt(project, s, 'video'));
   const step1 = h('div', { class: 'step active' }, h('span', { class: 'n' }, '1'), h('div', {}, h('h3', {}, 'Blockout'), blockoutNote, res, h('div', { style: 'height:8px' }), facts, h('div', { style: 'height:10px' }), capture, h('div', { style: 'height:8px' }), progress, status));
   const refsByFile = new Map<string, { ref: Reference; names: Set<string> }>();
@@ -2113,67 +2274,106 @@ function openRender() {
   const step2 = h('div', { class: 'step' }, h('span', { class: 'n' }, '2'), h('div', {}, h('h3', {}, 'Prompt & images'), h('p', {}, 'Composed from the story, cast and camera. Edit freely.'), prompt,
     refs.length ? h('div', { style: 'display:flex;flex-direction:column;gap:6px;margin-top:8px' }, ...refs.map(({ ref: r, names }) => h('div', { style: 'display:flex;gap:8px;align-items:center;font-size:12px' }, h('img', { src: refUrl(r), alt: '', style: 'width:34px;height:34px;flex:none;object-fit:cover;border-radius:6px' }), h('div', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, h('div', {}, r.name), h('small', { class: 'muted', title: [...names].join(', ') }, names.size > 1 ? `× ${names.size} objects` : [...names][0] || (r.role === 'style' ? 'Style' : 'Shot image')))))) : h('p', { class: 'note', style: 'margin-top:8px' }, 'No images for this shot.'),
     h('p', { class: 'note', style: 'margin-top:8px' }, 'Cast images are named in the prompt and sent to models that take images.')));
-  const gen = h('div', { class: 'gen-box' }, noCloudKey() && !isLocalModel(shotModel(s)?.id) ? h('p', { class: 'status-line err', role: 'note' }, NO_KEY) : null, h('p', { class: 'note', style: 'margin:0' }, 'Press ', h('strong', {}, 'Generate'), ' above: it makes the blockout (free, on this computer), then shows the quote.'));
-  const step3 = h('div', { class: 'step' }, h('span', { class: 'n' }, '3'), h('div', {}, h('h3', {}, 'Generate the video'), h('p', { style: 'margin:0 0 8px' }, 'Run the chosen video model on this shot. You see the quote, camera source and final prompt first; nothing runs until you approve it.'), gen));
-  const setOpen = (previsShotId: string, assetId: string) => renderGenerate(gen, s, previsShotId, assetId, () => prompt.value, { wf: hWf, backendSel: hBackend });
-  prompt.oninput = () => { if (s.render && blockoutCurrent(s)) setOpen(s.render.previsShotId, s.render.assetId); };
-  if (s.render && blockoutCurrent(s)) {
-    if (!seam) media.replaceChildren(h('video', { 'aria-label': 'Blockout video', src: `/assets/${s.render.assetId}.mp4`, controls: true, autoplay: true, muted: true, loop: true, playsinline: true }));
-    step1.className = 'step done'; status.textContent = `Up to date: ${s.render.frameCount} frames · ${Number(s.render.duration).toFixed(2)}s · ${s.render.width}×${s.render.height}. Remake blockout to replace it.`;
-    step2.className = 'step active'; setOpen(s.render.previsShotId, s.render.assetId);
-  }
-  capture.onclick = async () => {
-    capture.disabled = true; status.className = 'status-line'; progress.hidden = false; bar.style.width = '0%';
+  const gen = h('div', { class: 'gen-box' });
+  const step3 = h('div', { class: 'step' }, h('span', { class: 'n' }, '3'), h('div', {}, h('h3', {}, 'Review & approve'), gen));
+  const close = h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕');
+  let promptRevision = 0;
+  const invalidate = () => { promptRevision++; gen.querySelector('.gen-out')?.replaceChildren(); };
+  prompt.oninput = invalidate;
+  const setOpen = () => {
+    if (!modelsReady || !genCache || !dlg.open) return;
+    if (s.render && blockoutCurrent(s)) {
+      step1.className = 'step done'; step2.className = 'step active';
+      void renderGenerate(gen, s, s.render.previsShotId, () => prompt.value, {
+        st: genCache, wf: hWf, backendSel: hBackend,
+        setQuoting: busy => { quoting = busy; syncActions(); },
+        revision: () => promptRevision, active: () => dlg.open,
+      });
+    } else {
+      gen.replaceChildren(h('p', { class: 'note' }, fromBlender(s) ? 'Re-import the Blender clip or replace it with a viewport capture before quoting.' : 'Make & quote records a local blockout, then shows the request for review.'));
+    }
+    syncActions();
+  };
+  const loadModels = async () => {
+    modelsReady = false; syncActions();
+    const st = await loadGen(true);
+    if (!dlg.open) return;
+    const choices = st ? videoChoices(st) : [];
+    if (!choices.length) {
+      hWf.replaceChildren(h('option', { value: '' }, 'Models unavailable'));
+      gen.replaceChildren(h('p', { class: 'status-line err' }, 'Could not load video models. Local capture still works.'),
+        h('button', { class: 'btn', type: 'button', onclick: () => void loadModels() }, 'Retry models'));
+      return;
+    }
+    modelsReady = true;
+    hWf.replaceChildren(...choices.map(d => h('option', { value: d.id }, modelLabel(d))));
+    const def = shotModel(s); if (def) hWf.value = def.id;
+    suggestRoute(); headModel(); setOpen();
+  };
+  const makeBlockout = async () => {
+    if (capturing || quoting || DEMO) return false;
+    capturing = true; syncActions(); invalidate();
+    status.className = 'status-line'; progress.hidden = false; bar.style.width = '0%';
     const started = performance.now();
+    const img = h('img', { alt: 'Captured frame' }), prior = media.firstChild;
+    media.querySelector('video')?.pause(); media.replaceChildren(img);
     try {
-      const img = h('img', { alt: 'Captured frame' }); media.replaceChildren(img);
-      const { asset, previsShotId, project: saved } = await captureShotVideo(s, { width, height, prompt: prompt.value, onFrame: (url, i, n) => { if (i % 4 === 0) img.src = url; bar.style.width = `${((i + 1) / n) * 100}%`; status.textContent = `Blockout frame ${i + 1} / ${n}`; }, onStatus: t => { status.textContent = t; } });
-      const previsShot = { id: previsShotId }; const r = { project: saved };
-      apply(r.project); s = project.shots.find(x => x.id === s.id) ?? s;
-      media.replaceChildren(seam || h('video', { 'aria-label': 'Blockout video', src: asset.url, controls: true, autoplay: true, muted: true, loop: true, playsinline: true }));
-      status.textContent = `Saved: ${asset.frameCount} frames · ${Number(asset.duration).toFixed(2)}s · ${asset.width}×${asset.height} in ${((performance.now() - started) / 1000).toFixed(1)}s.`;
-      step1.className = 'step done'; step2.className = 'step done'; step3.className = 'step active';
-      await setOpen(previsShot.id, asset.id);
+      const { asset } = await captureShotVideo(s, { width, height, prompt: prompt.value,
+        onFrame: (url, i, n) => {
+          if (i % 4 === 0) img.src = url;
+          bar.style.width = `${((i + 1) / n) * 100}%`;
+          if (i % 12 === 0) status.textContent = `Blockout frame ${i + 1} / ${n}`;
+        }, onStatus: t => { status.textContent = t; } });
+      s = project.shots.find(x => x.id === s.id) ?? s;
+      media.replaceChildren(seam || clipPreview() || img);
+      status.textContent = `Saved ${asset.frameCount} frames · ${asset.width}×${asset.height} in ${((performance.now() - started) / 1000).toFixed(1)}s.`;
+      capture.textContent = 'Remake blockout';
+      setOpen();
+      return blockoutCurrent(s);
     } catch (e) {
-      status.className = 'status-line err'; status.textContent = (e as Error).message; if (seam) media.replaceChildren(seam);
+      status.className = 'status-line err'; status.textContent = (e as Error).message;
+      if (prior) media.replaceChildren(prior);
+      return false;
     } finally {
-      capture.disabled = false; progress.hidden = true; capture.textContent = 'Remake blockout';
+      capturing = false; progress.hidden = true; syncActions();
     }
   };
+  capture.onclick = () => void makeBlockout();
   hGo.onclick = async () => {
-    hGo.disabled = true;
-    try {
-      if (!s.render || !blockoutCurrent(s)) await (capture.onclick as () => Promise<void>)();
-      else if (!gen.querySelector('.gen-quote')) await setOpen(s.render.previsShotId, s.render.assetId);
-      const q = gen.querySelector<HTMLButtonElement>('.gen-quote');
-      if (q) { q.click(); step3.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
-      else refocus(hGo); // nothing to quote (the blockout failed): the error is in the dialog, focus stays here
-    } finally { hGo.disabled = false; }
+    if (hGo.disabled) return;
+    if (!blockoutCurrent(s) && !await makeBlockout()) { refocus(capture); return; }
+    const q = gen.querySelector<HTMLButtonElement>('.gen-quote');
+    if (!q || q.disabled || !dlg.open) return;
+    q.click();
+    step3.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
   const dlg = h('dialog', { class: 'render', id: 'render-dialog', 'aria-labelledby': 'render-title' },
-    h('div', { class: 'dialog-head rg-head' }, h('h2', { id: 'render-title' }, `Generate video · Shot ${String(idx + 1).padStart(2, '0')} · ${s.title}`),
-      h('div', { class: 'rg-controls' }, h('label', { class: 'rg-f' }, h('span', {}, 'Model'), hWf), h('label', { class: 'rg-f' }, h('span', {}, 'Runs on'), hBackend), hEst, hGo),
-      h('button', { class: 'btn ghost sm icon', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
+    h('div', { class: 'dialog-head rg-head' }, h('h2', { id: 'render-title', title: s.title }, `Generate video · Shot ${String(idx + 1).padStart(2, '0')} · ${s.title}`), close),
+    h('div', { class: 'rg-controls' }, h('label', { class: 'rg-f' }, h('span', {}, 'Model'), hWf), h('label', { class: 'rg-f' }, h('span', {}, 'Runs on'), hBackend), hEst, setup, hGo),
     h('div', { class: 'render-body' }, visual, h('div', { class: 'render-steps' }, step1, step2, step3)),
-    h('div', { class: 'render-foot' }, h('p', { class: 'note' }, 'Nothing is uploaded or charged without a quote you approve.')));
-  document.body.append(dlg); dlg.showModal();
+    h('div', { class: 'render-foot' }, h('p', { class: 'note' }, 'No submission without approval. Partner models can cost money even through Local ComfyUI.')));
+  if (s.render && blockoutCurrent(s)) status.textContent = `Current clip · ${s.render.frameCount} frames · ${s.render.width}×${s.render.height}`;
+  else if (fromBlender(s)) status.textContent = 'Blender clip out of date. Re-import it or explicitly replace it below.';
+  dlg.oncancel = ev => { if (capturing) ev.preventDefault(); };
+  dlg.onclose = () => {
+    const v = media.querySelector('video');
+    if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+    seam?.dispose(); dlg.remove();
+  };
+  document.body.append(dlg); dlg.showModal(); syncActions(); void loadModels();
 }
 
 // ---------- In-app video generation (uses the workflow engine: preset → bind → quote → approve → submit → track) ----------
 type GenState = { presets: any[]; definitions: any[]; jobs: any[]; paidExecutionEnabled: boolean };
 /** The quote and approval step of the Generate dialog. The model and runs-on selects live in the dialog's header row. */
-async function renderGenerate(box: HTMLElement, s: Shot, previsShotId: string, assetId: string, getPrompt: () => string, head: { wf: HTMLSelectElement; backendSel: HTMLSelectElement }) {
-  let st: GenState;
-  try { st = await api('generation'); } catch (e) { box.replaceChildren(h('p', { class: 'status-line err' }, (e as Error).message)); return; }
-  const choices = videoChoices(st as any);
-  const { wf, backendSel } = head;
-  if (!choices.some(d => d.id === wf.value)) { wf.replaceChildren(...choices.map(d => h('option', { value: d.id }, modelLabel(d)))); const def = shotModel(s); if (def) wf.value = def.id; }
-  const previous = st.jobs.filter(j => j.shotId === previsShotId && (j.sources?.sourceVideo?.id === assetId || j.sources?.controlVideo?.id === assetId)).at(-1);
-  if (previous && choices.some(d => d.id === previous.definition?.id)) wf.value = previous.definition.id;
+async function renderGenerate(box: HTMLElement, s: Shot, previsShotId: string, getPrompt: () => string,
+  head: { st: GenState; wf: HTMLSelectElement; backendSel: HTMLSelectElement; setQuoting: (busy: boolean) => void; revision: () => number; active: () => boolean }) {
+  const { st, wf, backendSel } = head;
+  const choices = videoChoices(st);
   const note = h('p', { class: 'note', style: 'margin:0' });
   const keyNote = h('p', { class: 'status-line', role: 'note', hidden: true }, NO_KEY, ' ', h('button', { class: 'btn ghost sm', type: 'button', onclick: () => openSetup() }, 'Setup'));
   const showKey = () => { const off = noCloudKey() && backendSel.value === 'cloud'; keyNote.hidden = !off; keyNote.classList.toggle('err', off); quoteBtn.disabled = off; quoteBtn.title = off ? 'Add a Comfy Cloud key first' : ''; };
-  const showNote = () => { const d = choices.find(c => c.id === wf.value); note.textContent = d?.description || ''; backendSel.value = d?.id?.startsWith('wan-') ? 'local' : 'cloud'; };
+  const showNote = () => { const d = choices.find(c => c.id === wf.value); note.textContent = d?.description || ''; };
   const useRefs = h('input', { type: 'checkbox', checked: localStorage.getItem('previs.seq.refs') !== '0' });
   const refsBox = h('div', { class: 'gen-refs' });
   const showRefs = () => {
@@ -2202,25 +2402,33 @@ async function renderGenerate(box: HTMLElement, s: Shot, previsShotId: string, a
   const out = h('div', { class: 'gen-out' });
   const jobsBox = h('div', { class: 'gen-jobs' });
   quoteBtn.onclick = async () => {
-    const revision = project.revision, prompt = getPrompt(); let cardToFocus: HTMLElement | null = null;
+    if (quoteBtn.disabled || !head.active()) return;
+    head.setQuoting(true);
+    const revision = project.revision, draft = head.revision(), prompt = getPrompt(); let cardToFocus: HTMLElement | null = null;
     for (const input of [quoteBtn, wf, backendSel, useRefs, timing, startOnly]) input.disabled = true;
     out.replaceChildren(h('p', { class: 'status-line' }, 'Preparing the request; nothing is being submitted…')); announce('Preparing the request; nothing is being submitted');
     try {
       const prepared = await prepareShotVideo({ project, shot: s, st: st as any, definitionId: wf.value, useReferences: useRefs.checked, userPrompt: prompt, backend: backendSel.value === 'local' ? 'local' : 'cloud', acceptTimingChange: timing.checked, startOnly: startOnly.checked });
       const { def, job, request } = prepared;
-      if (project.revision !== revision || getPrompt() !== prompt) throw Error('Shot or prompt changed while preparing. Review a fresh quote. Nothing submitted.');
+      if (!head.active()) return;
+      if (project.revision !== revision || head.revision() !== draft || getPrompt() !== prompt) throw Error('Shot or prompt changed while preparing. Review a fresh quote. Nothing submitted.');
       if (!job.validation?.compatible) throw Error((job.validation?.issues || []).map((i: any) => i.message).slice(0, 3).join('; ') || 'This workflow can’t run with these inputs');
-      const card = genQuote(job, def, request, s, prepared); out.replaceChildren(card); cardToFocus = card;
+      const card = genQuote(job, def, request, s, prepared, st.paidExecutionEnabled); out.replaceChildren(card); cardToFocus = card;
       void edit([{ op: 'record_prompt_version', shotId: s.id, kind: 'video', version: { text: prepared.prompt, model: def.title.split(' ·')[0], reason: 'quote', by: 'you' } }], true).catch(() => {});
       announce(`Quote ready: ${def.title}, ${job.quote?.status === 'known' && job.quote.amount === 0 ? 'no charge' : prepared.est ? `about $${prepared.est.toFixed(2)}` : 'cost unknown'}. ${job.validation?.compatible ? 'Review it and approve to submit.' : 'It is missing requirements.'}`);
       out.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     } catch (e) {
+      if (!head.active()) return;
       let msg = (e as Error).message;
       const d = choices.find(c => c.id === wf.value), lim = d?.constraints?.sourceVideo?.duration || d?.constraints?.controlVideo?.duration;
       if (/constraints: .*duration/.test(msg) && lim) msg = `${d.title.split(' ·')[0]} needs a ${lim.min}–${Math.floor(lim.max)} s source and this shot is ${s.duration} s. Set the shot's duration to at least ${lim.min} s, render again, then quote.`;
       out.replaceChildren(h('p', { class: 'status-line err' }, msg)); announce(`Quote failed: ${msg}`);
     }
-    finally { for (const input of [quoteBtn, wf, backendSel, useRefs, timing, startOnly]) input.disabled = false; refocus(cardToFocus ?? quoteBtn); }
+    finally {
+      for (const input of [quoteBtn, wf, backendSel, useRefs, timing, startOnly]) input.disabled = false;
+      head.setQuoting(false);
+      if (head.active()) refocus(cardToFocus ?? quoteBtn);
+    }
   };
   const drawJobs = () => {
     const mine = st.jobs.filter(j => j.shotId === previsShotId || (project.assets || []).some(a => a.kind === 'camera-render' && a.shotId === s.id && a.source.engineShotId === j.shotId)).slice(-4).reverse();
@@ -2233,12 +2441,13 @@ async function renderGenerate(box: HTMLElement, s: Shot, previsShotId: string, a
     h('div', {}, quoteBtn), out, jobsBox);
 }
 /** `plan`: what preparation decided (prepareShotVideo): the estimate for the seconds the model makes, the camera source and the final prompt. */
-function genQuote(job: any, def: any, request: any, s: Shot, plan?: { est: number | null; seconds?: number; cameraSource?: string; prompt?: string; keyframes?: KeyframePlan; plan?: PromptPlan }) {
+function genQuote(job: any, def: any, request: any, s: Shot, plan?: { est: number | null; seconds?: number; cameraSource?: string; prompt?: string; keyframes?: KeyframePlan; plan?: PromptPlan }, paidEnabled = false) {
   const seconds = plan?.seconds ?? job.sources?.sourceVideo?.duration ?? null;
   const est = plan ? plan.est : def.pricing?.ratePerSecond && seconds ? def.pricing.ratePerSecond * seconds : null;
   const cameraSource = (job.cameraSource || plan?.cameraSource || 'still') as keyof typeof CAMERA_SOURCE_LABELS, finalPrompt: string = job.binding?.prompt ?? plan?.prompt ?? '';
   const cameraWords = cameraMotionWarning(finalPrompt, cameraSource);
   const free = job.quote?.status === 'known' && job.quote.amount === 0;
+  const blocked = !free && !paidEnabled;
   const issues = job.validation?.issues || [];
   const approve = h('input', { type: 'checkbox' }), unknown = h('input', { type: 'checkbox' });
   const max = h('input', { class: 'field', type: 'number', min: 0, step: 0.01, value: est ? Math.ceil(est * 1.5 * 100) / 100 : 1, style: 'width:90px', 'aria-label': 'Maximum USD' });
@@ -2246,7 +2455,13 @@ function genQuote(job: any, def: any, request: any, s: Shot, plan?: { est: numbe
   let dispatched = false;
   const status = h('div', { class: 'status-line' });
   const live = h('div', { class: 'gen-live' }); // [live-progress] separate child; approval controls stay untouched
-  const sync = () => { go.disabled = dispatched || !job.validation?.compatible || !approve.checked || (!free && !unknown.checked) || !Number.isFinite(Number(max.value)) || Number(max.value) < 0; };
+  const sync = () => {
+    if (dispatched) return;
+    const amount = Number(max.value);
+    if (!free && !blocked) status.textContent = !Number.isFinite(amount) || amount <= 0 || max.validity?.valid === false
+      ? 'Enter a positive USD amount in cents.' : amount + 1e-9 < (est ?? 0) ? 'Allowance is below the estimate.' : '';
+    go.disabled = blocked || !job.validation?.compatible || !job.fingerprint || !approve.checked || (!free && (!unknown.checked || !!status.textContent));
+  };
   approve.onchange = unknown.onchange = sync;
   max.oninput = sync;
   go.onclick = async () => {
@@ -2254,13 +2469,13 @@ function genQuote(job: any, def: any, request: any, s: Shot, plan?: { est: numbe
     dispatched = true;
     go.disabled = true; status.className = 'status-line'; status.textContent = 'Submitting once…'; announce('Submitting once');
     try {
-      const r = await api('generation/submit', { ...request, approval: { approved: true, fingerprint: job.fingerprint, allowance: { currency: 'USD', maxAmount: Number(max.value) || 0, allowUnknownCharges: !free } } });
+      const r = await api('generation/submit', { ...request, approval: { approved: true, fingerprint: job.fingerprint, allowance: { currency: 'USD', maxAmount: free ? 0 : Number(max.value), allowUnknownCharges: !free } } });
       status.textContent = r.job.message || r.job.status; announce(`Submitted: ${status.textContent}`);
       const poll = async () => {
         const t = await api('generation/track', { jobId: r.job.id }).catch(e => ({ job: { status: 'error', message: (e as Error).message } }));
         const line = `${t.job.status}: ${t.job.message || ''}`;
         if (status.textContent !== line) { status.textContent = line; if (t.job.status !== 'completed') announce(`Video ${t.job.status}${t.job.message ? `: ${t.job.message}` : ''}`); }
-        if (['completed', 'failed', 'uncertain', 'closed', 'error'].includes(t.job.status)) { if (t.job.status === 'completed') toast(`Shot ${String(project.shots.indexOf(s) + 1).padStart(2, '0')} video is ready — see Videos`); return; }
+        if (['completed', 'failed', 'uncertain', 'closed', 'invalidated', 'error', 'recovery-required'].includes(t.job.status)) { if (t.job.status === 'completed') toast(`Shot ${String(project.shots.indexOf(s) + 1).padStart(2, '0')} video is ready — see Videos`); return; }
         setTimeout(poll, 5000);
       };
       setTimeout(poll, 4000);
@@ -2283,9 +2498,10 @@ function genQuote(job: any, def: any, request: any, s: Shot, plan?: { est: numbe
     cameraWords ? h('p', { class: 'status-line err', role: 'status' }, cameraWords) : null,
     h('details', {}, h('summary', {}, 'Details'), h('pre', { tabindex: 0, role: 'region', 'aria-label': 'Request details', style: 'max-height:240px;overflow:auto;white-space:pre-wrap' }, JSON.stringify({ prompt: job.binding?.prompt, sources: job.sources, graph: job.preparedGraph }, null, 2))),
     issues.length ? h('ul', { class: 'note', style: 'margin:0;padding-left:16px' }, ...issues.slice(0, 5).map((i: any) => h('li', {}, i.message))) : null,
-    h('label', {}, approve, ' I approve this exact request, with an allowance of ', max, ' USD.'),
-    !free ? h('label', {}, unknown, ' Allowance for this run, not a provider-enforced spending cap; Comfy Cloud bills actual usage.') : null,
-    h('div', {}, go), status, live);
+    blocked ? h('p', { class: 'status-line' }, 'Paid generation is off in Setup. Nothing submitted.') :
+      h('label', {}, approve, free ? ' I approve this local request at $0.' : ' I approve this exact request, with an allowance of ', free ? null : max, free ? '' : ' USD.'),
+    !free && !blocked ? h('label', {}, unknown, ' I accept unknown charges. The provider may bill more than this allowance.') : null,
+    blocked ? null : h('div', {}, go), status, live);
 }
 
 // ---------- Live sync ----------
@@ -2375,12 +2591,19 @@ function starterNotice() {
   ].filter(Boolean).join(' ');
   toast(text, false, { label: 'Got it', run: () => localStorage.setItem(key, '1') });
 }
+function revealWorkspace() {
+  app.inert = false;
+  document.getElementById('opening')?.remove();
+}
 async function boot() {
-  if (!projectId) { location.href = '/'; return; }
+  if (!projectId) { location.href = import.meta.env.BASE_URL; return; }
   try {
     const [p, a] = await Promise.all([api(`director/project?id=${projectId}`), api('director/agent')]);
     connect = a.connect; claudeChip.hidden = !a.agent?.connected;
     void loadRefgen().then(pollJobs);
+    loadGen();
+    const opening = document.querySelector('#opening span');
+    if (opening) opening.textContent = 'Loading scene and cast…';
     await loadBlockoutModels(p.project.scene.entities);
     apply(p.project);
     // Open on the action: frame subjects, not the buildings around them.
@@ -2389,10 +2612,12 @@ async function boot() {
     applyHidden();
     starterNotice();
     const v = params.get('view'); setStep(v === 'sequence' ? 'cut' : v === 'shoot' ? 'shoot' : 'build');
+    revealWorkspace();
     setTimeout(maybeTour, 900);
     setTimeout(poll, 1200);
   } catch (e) {
-    app.replaceChildren(h('div', { class: 'empty-state', style: 'margin:80px auto;max-width:420px' }, (e as Error).message, h('br'), h('a', { href: '/', class: 'btn', style: 'margin-top:12px' }, 'Back to projects')));
+    revealWorkspace();
+    app.replaceChildren(h('div', { class: 'empty-state', role: 'alert', style: 'grid-row:1/-1;align-self:center;margin:auto;max-width:420px;max-height:100dvh;overflow:auto' }, (e as Error).message, h('br'), h('a', { href: '/', class: 'btn', style: 'margin-top:12px' }, 'Back to projects')));
   }
 }
 void boot();

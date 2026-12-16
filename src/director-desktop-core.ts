@@ -15,34 +15,39 @@ export type StepFacts = {
   /** The selected shot's video model animates key frames (respects the preset's keyFrames flag); `end` when it also takes an end frame. */
   keyFrames: false | 'start' | 'start+end';
   hasStart: boolean; hasEnd: boolean;
+  /** A provider-free route when paid work is off or Cloud has no key. */
+  localStep?: 'make' | 'remake' | 'review';
   /** The Cut view's export state. */
   exportOk: boolean; exportReason: string; exportBusy: boolean;
 };
-export type StepAction = { kind: 'add' | 'looks' | 'still' | 'video' | 'export'; label: string; title: string; disabled: boolean; at?: 'start' | 'end' };
+export type StepAction = { kind: 'add' | 'looks' | 'still' | 'video' | 'export' | 'capture' | 'review'; label: string; title: string; disabled: boolean; at?: 'start' | 'end' };
 /** Build: Cast images · Shoot: Generate still (a key-frame model still missing its stills) or Generate video · Cut: Export film. */
 export function stepAction(step: Step, f: StepFacts): StepAction {
   if (step === 'build' && f.objectCount === 0) return { kind: 'add', label: 'Add object', disabled: false, title: 'Start your scene with a character, prop or set piece; no provider needed' };
   if (step === 'build') return { kind: 'looks', label: 'Cast images', disabled: false, title: f.castNeed ? `${f.castNeed} cast member${f.castNeed === 1 ? '' : 's'} in this shot need${f.castNeed === 1 ? 's' : ''} an image` : 'Every cast member’s image and the project style in one board' };
   if (step === 'cut') return { kind: 'export', label: f.exportBusy ? 'Exporting…' : 'Export film', disabled: !f.exportOk || f.exportBusy, title: f.exportOk ? 'Export the cut as one film (1280×720, 24 fps)' : f.exportReason || 'Nothing in the cut yet' };
+  if (f.localStep === 'review') return { kind: 'review', label: 'Review in Cut', disabled: false, title: 'Watch the saved blockout without changing the cut' };
+  if (f.localStep) return { kind: 'capture', label: f.localStep === 'remake' ? 'Remake blockout' : 'Make blockout', disabled: false, title: 'Record the camera locally for editing and export' };
   if (f.keyFrames && !f.hasStart) return { kind: 'still', at: 'start', label: 'Generate still', disabled: false, title: 'This video model animates from a start still: make one first (a few cents)' };
   if (f.keyFrames === 'start+end' && !f.hasEnd) return { kind: 'still', at: 'end', label: 'Generate still', disabled: false, title: 'This video model animates start → end: make the end still next' };
   return { kind: 'video', label: 'Generate video', disabled: false, title: 'Make the blockout if needed, then quote and generate this shot’s video' };
 }
 
 /** The top bar's status strip: `parts` joined by " · ", and `short` for narrow windows. */
-export function stepStatus(step: Step, p: DirectorProject, s: Shot, o: { stale: boolean; videos: number; castNeed: number; castTotal: number; bundled?: boolean }): { parts: string[]; short: string } {
+export function stepStatus(step: Step, p: DirectorProject, s: Shot, o: { stale: boolean; videos: number; castNeed: number; castTotal: number; bundled?: boolean; cut?: { count: number; playable: number } }): { parts: string[]; short: string } {
   const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
   if (step === 'build') {
     const objs = p.scene.entities.filter(e => e.shape !== 'group').length;
-    const cast = o.castTotal ? (o.castNeed ? `${o.castNeed} of ${o.castTotal} cast need images` : 'cast images ready') : 'no cast in this shot';
-    return { parts: [n(objs, 'object'), cast], short: o.castNeed ? `${o.castNeed} need images` : cast };
+    const cast = o.castTotal ? (o.castNeed ? `${o.castNeed} of ${o.castTotal} missing cast images` : 'cast images ready') : 'no cast in this shot';
+    return { parts: [n(objs, 'object'), cast], short: o.castNeed ? `${n(o.castNeed, 'image')} missing` : cast };
   }
   if (step === 'shoot') {
     const stills = s.references.filter(r => r.role === 'frame').length, blockout = s.render ? (o.stale ? 'blockout changed' : 'blockout ready') : o.bundled ? 'starter blockout' : 'no blockout';
     // No shot title: the shot list shows it, and it pushed the counts off the end of the top bar.
     return { parts: [`Shot ${String(p.shots.indexOf(s) + 1).padStart(2, '0')}`, blockout, n(stills, 'still'), o.videos ? n(o.videos, 'video') : 'no video'], short: blockout };
   }
-  const vids = new Set((p.assets || []).filter(a => a.kind === 'workflow-result').map(a => a.shotId)).size;
+  if (o.cut) return { parts: [n(p.shots.length, 'shot'), `${o.cut.playable} of ${n(o.cut.count, 'clip')} ready`], short: `${o.cut.playable}/${o.cut.count} ready` };
+  const vids = new Set((p.assets || []).filter(a => a.kind === 'workflow-result' || a.kind === 'camera-render').map(a => a.shotId)).size;
   return { parts: [n(p.shots.length, 'shot'), `${vids} of ${p.shots.length} with video`], short: `${vids}/${p.shots.length} video` };
 }
 
@@ -206,7 +211,7 @@ export const HERO_REEL = [
   { id: 'eagle', label: 'Wingspan · The glide' },
   { id: 'lighthouse', label: 'Lighthouse · Orbit right' },
   { id: 'street', label: 'Look Lab · Cyberpunk city' },
-  { id: 'dunk', label: 'Posterized · Posterized' },
+  { id: 'dunk', label: 'Posterized · The dunk' },
 ] as const;
 export const HERO_SHOT_MS = 5600;
 export const heroFiles = (id: string) => ({ before: `hero/${id}-blockout.mp4`, after: `hero/${id}-generated.mp4`, posters: [`hero/${id}-blockout.webp`, `hero/${id}-generated.webp`] as [string, string] });

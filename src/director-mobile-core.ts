@@ -61,6 +61,19 @@ export function groupIndex(key: string, current: number, count: number): number 
   return null;
 }
 
+/** Arrow travel for segmented tabs and radios, including groups rebuilt on click. */
+export function groupKey(event: KeyboardEvent) {
+  const bar = event.currentTarget as HTMLElement;
+  const enabled = Array.from(bar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+  const current = enabled.indexOf(event.target as HTMLButtonElement);
+  const next = groupIndex(event.key, current, enabled.length);
+  if (current < 0 || next === null) return;
+  event.preventDefault(); event.stopPropagation();
+  const button = enabled[next];
+  button.focus({ preventScroll: true });
+  button.click();
+}
+
 const ORDER: Detent[] = ['peek', 'half', 'full'];
 /** Where a sheet settles after a drag: a flick (|vy| ≥ 0.5 px/ms) moves one detent; otherwise the nearest by distance dragged.
  *  dy > 0 is downwards. Returns null to dismiss (dragged/flicked down past peek). */

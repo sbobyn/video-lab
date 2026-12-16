@@ -8,12 +8,13 @@ import type { DirectorProject, Shot, Entity } from '../shared/director.mjs';
 import { KIND_COLORS } from '../shared/prompt.mjs';
 import { snap } from '../shared/editor-controls.mjs';
 import type { Selection, UndoEntry } from '../shared/editor-controls.mjs';
-import { openJourney } from './director-guide';
+import { openSetup } from './director-setup';
+import { openReport } from './director-report';
 import type { createDirectorScene } from './director-scene';
 import type { createSequence, RowParts } from './director-sequence';
-import { openSheet, actionSheet, confirmSheet, icon, openSheets, installSheetHistory } from './director-mobile-sheet';
+import { openSheet, actionSheet, confirmSheet, icon, openSheets, installSheetHistory, leaveSheet } from './director-mobile-sheet';
 import type { Sheet } from './director-mobile-sheet';
-import { tierOf, watchTier, nodeHomes, groupIndex, reorderIndex, pickLabels, floorHit, LIFT_MS, SLOP } from './director-mobile-core';
+import { tierOf, watchTier, nodeHomes, groupKey, reorderIndex, floorHit, LIFT_MS, SLOP } from './director-mobile-core';
 import { installGestures } from './director-mobile-gestures';
 import { openCameraMode } from './director-mobile-camera';
 
@@ -24,11 +25,12 @@ export type MobileHost = {
   shotPane: HTMLElement; objectPane: HTMLElement; readiness: HTMLElement; actionBar: HTMLElement; transport: { playBtn: HTMLElement; scrub: HTMLInputElement; timeOut: HTMLElement };
   modeSeg: HTMLElement; snapBtn: HTMLElement; coach: HTMLElement; labels: HTMLElement; titleInput: HTMLInputElement; undoBtn: HTMLButtonElement; redoBtn: HTMLButtonElement;
   sequence: ReturnType<typeof createSequence>; scene: Scene; selection: Selection;
+  signature(p: DirectorProject, s: Shot): string;
   project(): DirectorProject; shot(): Shot; step(): Step; setStep(k: Step): void; selectShot(id: string): void; addShot(): Promise<void>; setView(v: 'set' | 'camera'): void; setSection(key: string, open: boolean): void;
-  openRender(): void; openAssets(): Promise<void>; claudeDialog(): void; requestDelete(): void; frameSelected(): void; duplicateSelection(): Promise<void>; toggleHidden(id: string): void;
+  showJourney(): void; openRender(): void; openAssets(): Promise<void>; claudeDialog(): void; requestDelete(): void; frameSelected(): void; duplicateSelection(): Promise<void>; toggleHidden(id: string): void;
   entity(id: string | null): Entity | null; runEntry(e: UndoEntry): Promise<boolean>; edit(ops: unknown[]): Promise<unknown>; undo(): Promise<void>; redo(): Promise<void>;
 };
-export type MobileApi = { active(): boolean; onStep(k: Step): void; placeObject(pane: HTMLElement, id: string | null): void };
+export type MobileApi = { active(): boolean; focusStep(): void; onStep(k: Step): void; placeObject(pane: HTMLElement, id: string | null): void };
 type Ext = { openAddSheet(x?: number, y?: number): void; objectActions(id: string): void; floor(x: number, y: number): [number, number, number] | null; theatre(): void };
 export type MobileCtx = MobileHost & Ext;
 
@@ -39,7 +41,10 @@ const pad = (n: number) => String(n).padStart(2, '0');
 export function initMobile(host: MobileHost): MobileApi | null {
   const body = document.body;
   let t = tierOf(q => matchMedia(q));
-  const setClasses = () => { body.classList.remove('m-compact', 'm-medium', 'm-short', 'm-touch'); body.classList.add(...t.classes); };
+  const setClasses = () => {
+    body.classList.remove('m-compact', 'm-medium', 'm-short', 'm-touch'); body.classList.add(...t.classes);
+    host.scene.setLabelLimit(t.tier === 'compact' ? 4 : t.tier === 'medium' ? 8 : null);
+  };
   // Both shells share the same controls. Keep the original slots before constructing the compact shell;
   // crossing a breakpoint re-homes those nodes instead of reloading the page or discarding dialog drafts.
   const pip = host.top.querySelector<HTMLElement>('.jobs-pip');
@@ -68,7 +73,7 @@ export function initMobile(host: MobileHost): MobileApi | null {
   host.undoBtn.classList.add('m-undo');
   host.titleInput.classList.add('m-titlefield');
   const appbar = h('header', { class: 'm-appbar' }, h('div', { class: 'm-appbar-row' },
-    h('a', { class: 'm-ib', href: '/', 'aria-label': 'All projects' }, icon('back')),
+    h('a', { class: 'm-ib', href: import.meta.env.BASE_URL, 'aria-label': 'All projects' }, icon('back')),
     h('label', { class: 'm-title' }, host.titleInput, sub), host.undoBtn, pipSlot, pickBtn, more));
 
   // ---------- Tab bar ----------
@@ -110,7 +115,17 @@ export function initMobile(host: MobileHost): MobileApi | null {
   let savedSegment: string | null = null;
   try { savedSegment = preferences.getItem('previs.m.seg'); } catch {}
   let seg = SEGS.some(([key]) => key === savedSegment) ? savedSegment! : 'camera';
-  const segBtns = SEGS.map(([k, label]) => h('button', { type: 'button', role: 'radio', 'data-seg': k, 'aria-checked': 'false', onclick: () => { seg = k; try { preferences.setItem('previs.m.seg', k); } catch {} applySeg(); host.wsBody.scrollTo({ top: 0 }); } }, label));
+  const chooseSegment = (key: string) => {
+    seg = key;
+    preferences.setItem('previs.m.seg', key);
+    applySeg();
+    // Return to the panel's controls, not the top of the camera on small phones.
+    segBar.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const scroller = shootBody.clientHeight < shootBody.scrollHeight ? shootBody : host.wsBody;
+    const spare = scroller.getBoundingClientRect().bottom - segBar.getBoundingClientRect().bottom;
+    if (spare < 160) scroller.scrollBy({ top: 160 - spare });
+  };
+  const segBtns = SEGS.map(([k, label]) => h('button', { type: 'button', role: 'radio', 'data-seg': k, 'aria-checked': 'false', onclick: () => chooseSegment(k) }, label));
   const segBar = h('div', { class: 'm-seg m-shootseg', role: 'radiogroup', 'aria-label': 'Shot panel' }, ...segBtns);
   const phoneCard = h('button', { class: 'm-flycard', type: 'button', onclick: () => void openCameraMode(ext) }, icon('phone'), h('span', {}, h('b', {}, 'This phone'), h('small', {}, 'Hold it like a camera to aim the shot')), icon('chev'));
   const shootBody = h('div', { class: 'm-shootbody' }, h('div', { class: 'm-switchrow' }, prev, switcher, next), host.readiness, segBar, host.shotPane);
@@ -121,7 +136,7 @@ export function initMobile(host: MobileHost): MobileApi | null {
     if (!t.tier) return;
     const label = (ev.target as HTMLElement).closest('.rd')?.querySelector('.rd-label')?.textContent || '';
     const k = label === 'Cast' ? 'cast' : label === 'Blockout' ? 'camera' : label ? 'video' : '';
-    if (k) { ev.stopImmediatePropagation(); seg = k; applySeg(); }
+    if (k) { ev.stopImmediatePropagation(); chooseSegment(k); }
   }, true);
   function applySeg() {
     if (!t.tier) return;
@@ -176,9 +191,6 @@ export function initMobile(host: MobileHost): MobileApi | null {
   if (exportBlock) parts.board.after(exportBlock);
   if (playSeq) { playSeq.classList.add('m-playfilm'); parts.toolbar.prepend(playSeq); }
   if (missing) { missing.classList.add('m-missing'); parts.toolbar.after(missing); }
-  const previewVideo = parts.viewer.querySelector<HTMLVideoElement>('.sq-screen > video:not(.sq-over)');
-  const desktopVideoControls = previewVideo?.controls ?? false;
-  const playbackBar = playerBar(previewVideo);
   const rowParts = new Map<string, RowParts>();
   let shotSheet: { sheet: Sheet; id: string } | null = null, picking = false;
   function setPicking(on: boolean) { picking = on; pickBtn.setAttribute('aria-pressed', String(on)); pickBtn.classList.toggle('on', on); seq.el.classList.toggle('m-picking', on); }
@@ -193,7 +205,7 @@ export function initMobile(host: MobileHost): MobileApi | null {
       f, h('span', { class: 'm-cr-i' }, h('b', {}, `${pad(x.i + 1)} · ${x.s.title}`), h('span', { class: 'm-cr-st' }, dot(x.bState), x.inCut ? dot(x.gState) : h('span', { class: 'm-st none' }, 'Left out of the cut')), h('span', { class: 'm-chip' }, x.inCut ? res : 'Excluded', ' ⌄')), icon('chev'));
     const el = h('div', { class: 'm-cutrow' + (x.on ? ' on' : '') + (x.inCut ? '' : ' out'), role: 'listitem' }, x.pick, grip, main);
     dragReorder(el, grip, x);
-    swipe(el, () => { x.include.click(); navigator.vibrate?.(8); toast(x.inCut ? `Shot ${pad(x.i + 1)} left out of the cut` : `Shot ${pad(x.i + 1)} back in the cut`); });
+    swipe(el, () => { if (x.include.disabled) { toast(x.include.title); return; } x.include.click(); navigator.vibrate?.(8); toast(x.inCut ? `Shot ${pad(x.i + 1)} left out of the cut` : `Shot ${pad(x.i + 1)} back in the cut`); });
     if (shotSheet?.id === x.s.id && !shotSheet.sheet.closed()) queueMicrotask(() => fillShotSheet(x));
     return el;
   }
@@ -222,10 +234,10 @@ export function initMobile(host: MobileHost): MobileApi | null {
       const y0 = ev.clientY; let lifted = false, dy = 0;
       const timer = setTimeout(() => { lifted = true; row.classList.add('m-lift'); navigator.vibrate?.(8); }, LIFT_MS);
       const move = (e: PointerEvent) => { dy = e.clientY - y0; if (lifted) row.style.transform = `translateY(${dy}px)`; else if (Math.abs(dy) > SLOP) clearTimeout(timer); };
-      const up = () => {
+      const up = (event: PointerEvent) => {
         clearTimeout(timer); grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
         row.classList.remove('m-lift'); row.style.transform = '';
-        if (!lifted) return;
+        if (!lifted || event.type !== 'pointerup' || !row.isConnected) return;
         const to = reorderIndex(x.i, dy, row.getBoundingClientRect().height, x.count);
         if (to !== x.i) void x.reorder(x.i, to);
       };
@@ -239,21 +251,6 @@ export function initMobile(host: MobileHost): MobileApi | null {
     const end = (ev: PointerEvent) => { if (!s) return; const dx = ev.clientX - s.x; s = null; row.style.transform = ''; if (dx < -72) onLeft(); };
     row.addEventListener('pointerup', end); row.addEventListener('pointercancel', () => { s = null; row.style.transform = ''; });
   }
-  function playerBar(v: HTMLVideoElement | null) {
-    if (!v) return;
-    v.controls = false;
-    const play = h('button', { class: 'm-pplay', type: 'button', 'aria-label': 'Play' }, icon('play'));
-    const prog = h('input', { class: 'm-pprog', type: 'range', min: 0, max: 1000, value: 0, 'aria-label': 'Position in the clip' });
-    const time = h('span', { class: 'm-ptime mono' });
-    play.onclick = () => { if (v.paused) void v.play().catch(() => {}); else v.pause(); };
-    prog.oninput = () => { if (v.duration > 0) v.currentTime = (Number(prog.value) / 1000) * v.duration; };
-    const sync = () => { prog.value = String(v.duration > 0 ? Math.round((v.currentTime / v.duration) * 1000) : 0); time.textContent = `${v.currentTime.toFixed(2)} / ${(v.duration || 0).toFixed(2)}`; play.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); play.classList.toggle('on', !v.paused); };
-    for (const e of ['timeupdate', 'play', 'pause', 'loadedmetadata', 'emptied']) v.addEventListener(e, sync);
-    const bar = h('div', { class: 'm-pbar' }, play, prog, time);
-    v.parentElement!.append(bar);
-    return bar;
-  }
-
   // ---------- Sheets: Scene, Add, Object ----------
   let sceneSheet: Sheet | null = null, objSheet: Sheet | null = null, addSheet: Sheet | null = null;
   const addBtn = (shape: string, at?: [number, number]) => h('button', { class: 'm-addbtn', type: 'button', onclick: () => { addSheet?.close(); sceneSheet?.close(); void addAt(shape, at); } }, shapeIcon(shape), h('span', {}, shape[0].toUpperCase() + shape.slice(1)));
@@ -318,18 +315,49 @@ export function initMobile(host: MobileHost): MobileApi | null {
   }
 
   // ---------- Menus ----------
+  function renameProject() {
+    if (host.titleInput.getClientRects().length) { host.titleInput.focus(); host.titleInput.select(); return; }
+    // The app bar is hidden in landscape. Keep the name editable without leaving the current workspace.
+    const initial = P().title, input = h('input', { class: 'field', type: 'text', maxlength: host.titleInput.maxLength, value: initial });
+    const status = h('p', { class: 'm-note', role: 'status' });
+    const save = h('button', { class: 'm-btn m-primary', type: 'button' }, 'Rename');
+    const cancel = h('button', { class: 'm-btn', type: 'button' }, 'Cancel');
+    const sheet = openSheet({ title: 'Rename project', kind: 'action', body: [h('label', { class: 'm-lab' }, 'Project name', input), status], foot: [cancel, save] });
+    cancel.onclick = () => sheet.close();
+    input.onkeydown = ev => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); save.click(); } };
+    save.onclick = async () => {
+      const title = input.value.trim();
+      if (!title) { status.textContent = 'Enter a project name.'; input.focus(); return; }
+      if (title === initial || title === P().title) { sheet.close(); return; }
+      if (P().title !== initial) { status.textContent = 'The project name changed elsewhere. Copy your text and reopen Rename.'; return; }
+      save.disabled = cancel.disabled = input.disabled = true;
+      const ok = await host.runEntry({ label: 'Rename project', redo: [{ op: 'set_project', patch: { title } }], undo: [{ op: 'set_project', patch: { title: initial } }] });
+      if (ok) sheet.close();
+      else {
+        save.disabled = cancel.disabled = input.disabled = false;
+        status.textContent = 'Could not rename the project. Your text is still here.';
+        input.focus();
+      }
+    };
+    input.select();
+  }
   function openMenu(withSteps = false) {
     const p = P();
     actionSheet(p?.title || 'video-lab', [
       ...(withSteps ? (['build', 'shoot', 'cut'] as Step[]).map(k => ({ label: STEP_LABEL[k] + (k === step ? ' ✓' : ''), icon: k, onPick: () => host.setStep(k) })) : []),
+      ...(withSteps ? [{ label: 'All projects', icon: 'back', onPick: () => leaveSheet(import.meta.env.BASE_URL) }] : []),
+      ...(withSteps && step === 'cut' ? [{ label: picking ? 'Finish selecting shots' : 'Select shots to generate', icon: 'check', onPick: () => setPicking(!picking) }] : []),
+      ...(withSteps || step === 'cut' ? [{ label: 'Undo', icon: 'undo', disabled: host.undoBtn.disabled, onPick: () => void host.undo() }] : []),
       { label: 'Redo', icon: 'redo', disabled: host.redoBtn.disabled, onPick: () => void host.redo() },
       { label: 'Library', icon: 'library', onPick: () => void host.openAssets() },
       { label: 'Direct with Claude', icon: 'claude', onPick: () => host.claudeDialog() },
       { label: 'Use this phone as camera', icon: 'phone', onPick: () => void openCameraMode(ext) },
       ...(step === 'cut' && missing && !(missing as HTMLButtonElement).disabled ? [{ label: missing.textContent || 'Make missing blockouts', icon: 'cut', onPick: () => missing.click() }] : []),
-      { label: 'Guide', icon: 'guide', onPick: () => openJourney() },
-      { label: 'Rename project', icon: 'edit', onPick: () => { host.titleInput.focus(); host.titleInput.select(); } },
-      ...(DEMO ? [] : [{ label: 'Export project (.zip)', icon: 'download', onPick: () => { if (p) location.href = `/api/director/export?id=${p.id}`; } }]),
+      { label: 'Guide', icon: 'guide', onPick: host.showJourney },
+      { label: 'Setup & theme', icon: 'setup', onPick: openSetup },
+      { label: 'Report a problem', icon: 'report', onPick: () => openReport() },
+      ...(DEMO ? [] : [{ label: 'Rename project', icon: 'edit', onPick: renameProject }]),
+      ...(DEMO ? [] : [{ label: 'Export project (.zip)', icon: 'download', onPick: () => { if (p) h('a', { href: `/api/director/export?id=${p.id}`, download: '' }).click(); } }]),
       { label: 'Show tips again', icon: 'tips', onPick: () => { preferences.removeItem('previs.coach.viewport'); preferences.removeItem('previs.m.gesturecoach'); host.coach.hidden = false; } },
     ]);
   }
@@ -371,28 +399,29 @@ export function initMobile(host: MobileHost): MobileApi | null {
     const s = S(), i = p.shots.indexOf(s);
     if (host.shotList.lastElementChild !== addCard) host.shotList.append(addCard);
     host.shotList.querySelector('.shot.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const vids = (p.assets || []).filter(a => a.kind === 'workflow-result').length;
+    const vids = seq.timeline().list.length;
     cutCount.textContent = vids ? String(vids) : '';
     sub.textContent = step === 'cut' ? `Cut · ${parts.totals.textContent || 'No playable clips'}` : `${STEP_LABEL[step]} · Shot ${pad(i + 1)} · ${s.title}`;
     sub.title = sub.textContent;
-    stepPill.replaceChildren(STEP_LABEL[step], ' · ', `Shot ${pad(i + 1)}`, icon('down'));
+    stepPill.replaceChildren(step === 'cut' ? 'Cut' : `${STEP_LABEL[step]} · Shot ${pad(i + 1)}`, icon('down'));
     swNum.textContent = pad(i + 1); swTitle.textContent = s.title;
     (prev as HTMLButtonElement).disabled = i <= 0; (next as HTMLButtonElement).disabled = i >= p.shots.length - 1;
-    const key = `${s.id}|${p.revision}`;
-    if (swThumb.dataset.key !== key) { swThumb.dataset.key = key; requestAnimationFrame(() => { if (!t.tier || !swThumb.isConnected || swThumb.dataset.key !== key) return; try { swThumb.getContext('2d')!.drawImage(host.scene.thumbnail(s, 96, 54), 0, 0); } catch {} }); }
+    if (step === 'shoot') {
+      const sig = host.signature(p, s), key = `${s.id}|${sig}`;
+      if (swThumb.dataset.key !== key) {
+        swThumb.dataset.key = key;
+        requestAnimationFrame(() => {
+          if (swThumb.dataset.key !== key) return;
+          if (!t.tier || step !== 'shoot' || !swThumb.isConnected) { delete swThumb.dataset.key; return; }
+          try { swThumb.getContext('2d')!.drawImage(host.scene.thumbnail(s, 96, 54, sig), 0, 0); }
+          catch { delete swThumb.dataset.key; }
+        });
+      }
+    }
     if (objSheet && host.selection.primary) placeObject(host.objectPane, host.selection.primary);
   }
   new MutationObserver(refresh).observe(host.shotList, { childList: true });
   new MutationObserver(refresh).observe(parts.totals, { childList: true, characterData: true, subtree: true });
-  // At most four labels on a phone (eight on a tablet): selection first, then characters, vehicles, props nearest the centre.
-  const capLabels = () => {
-    if (!t.tier || document.hidden || step === 'cut' || !P()) return;
-    const vr = host.viewport.getBoundingClientRect(), cx = vr.left + vr.width / 2, cy = vr.top + vr.height / 2;
-    const items = Array.from(host.labels.children as HTMLCollectionOf<HTMLElement>).filter(l => l.style.display !== 'none').map(l => { const r = l.getBoundingClientRect(), e = host.entity(l.dataset.id || null); return { id: l.dataset.id || '', kind: e?.kind || 'prop', size: -Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy), selected: host.selection.has(l.dataset.id || '') }; });
-    const keep = new Set(pickLabels(items, body.classList.contains('m-compact') ? 4 : 8));
-    for (const l of Array.from(host.labels.children as HTMLCollectionOf<HTMLElement>)) l.classList.toggle('m-cap', !keep.has(l.dataset.id || ''));
-  };
-  let labelTimer = 0;
   addEventListener('keydown', ev => { if (ev.key === 'Escape' && (objSheet || sceneSheet || addSheet || shotSheet) && !document.querySelector('dialog[open]')) { ev.stopImmediatePropagation(); (shotSheet?.sheet || addSheet || sceneSheet || objSheet)!.close(); } }, true);
 
   const gestures = installGestures(ext, () => !!t.tier);
@@ -407,21 +436,13 @@ export function initMobile(host: MobileHost): MobileApi | null {
       tabs.forEach(b => { const on = b.dataset.step === k; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
       host.stage.classList.toggle('m-frame', k === 'shoot');
       if (k !== from) { addSheet?.close(); sceneSheet?.close(); shotSheet?.sheet.close(); if (k === 'cut') objSheet?.close(); }
-      if (k === 'build' && from === 'cut' && host.scene.view() === 'camera') host.setView('set');
       if (k === 'shoot') requestAnimationFrame(() => { applySeg(); host.wsBody.scrollTo({ top: 0 }); });
       if (k !== 'cut') setPicking(false);
       refresh();
   }
 
   // Arrow keys select the adjacent tab/radio, while Tab only visits the selected control.
-  const keyboardGroup = (bar: HTMLElement, buttons: HTMLButtonElement[]) => bar.addEventListener('keydown', ev => {
-    const current = buttons.indexOf(ev.target as HTMLButtonElement);
-    if (current < 0) return;
-    const index = groupIndex(ev.key, current, buttons.length);
-    if (index == null) return;
-    ev.preventDefault(); buttons[index].click(); buttons[index].focus();
-  });
-  keyboardGroup(tabbar, tabs); keyboardGroup(segBar, segBtns);
+  tabbar.onkeydown = segBar.onkeydown = groupKey;
 
   function mountCompact() {
     if (!historyInstalled) { installSheetHistory(() => !!t.tier); historyInstalled = true; }
@@ -429,22 +450,18 @@ export function initMobile(host: MobileHost): MobileApi | null {
     if (pip) pipSlot.append(pip);
     modebar.prepend(host.modeSeg, host.snapBtn); strip.append(host.shotList);
     transport.append(host.transport.playBtn, transportTrack, host.transport.timeOut);
-    shootBody.insertBefore(host.readiness, segBar); shootBody.append(host.shotPane); host.app.append(host.actionBar);
+    shootBody.insertBefore(host.readiness, segBar); shootBody.append(host.shotPane); host.app.insertBefore(host.actionBar, tabbar);
     parts.board.parentElement!.prepend(parts.viewer);
     if (exportBlock) parts.board.after(exportBlock);
     if (playSeq) parts.toolbar.prepend(playSeq);
     if (missing) parts.toolbar.after(missing);
-    if (previewVideo) previewVideo.controls = false;
-    if (playbackBar) playbackBar.hidden = false;
     coachText?.replaceChildren(...mobileCoach);
     seq.mobile({ rowTemplate: cutRow });
     markDialogs(); onStep(host.step());
     if (host.selection.primary) placeObject(host.objectPane, host.selection.primary);
-    if (!labelTimer) labelTimer = window.setInterval(capLabels, 250);
   }
   function mountDesktop() {
     gestures.cancel();
-    clearInterval(labelTimer); labelTimer = 0;
     // Keep task dialogs (and their draft fields) open. Only dismiss shell-owned panels, moving their
     // shared controls home before their delayed removal; object selection is retained during this move.
     const ownedObject = objSheet; objSheet = null;
@@ -457,11 +474,8 @@ export function initMobile(host: MobileHost): MobileApi | null {
     ownedObject?.close(); sceneSheet?.close(); addSheet?.close(); shotSheet?.sheet.close();
     addCard.remove(); phoneCard.remove();
     host.shotPane.querySelectorAll('.m-castgrid').forEach(el => el.remove());
-    document.querySelectorAll('.m-cap').forEach(el => el.classList.remove('m-cap'));
     body.classList.remove('m-theatre', 'm-has-sel');
     host.stage.classList.remove('m-frame'); delete body.dataset.mstep;
-    if (previewVideo) previewVideo.controls = desktopVideoControls;
-    if (playbackBar) playbackBar.hidden = true;
     coachText?.replaceChildren(...desktopCoach);
     seq.mobile({ rowTemplate: undefined });
   }
@@ -469,13 +483,27 @@ export function initMobile(host: MobileHost): MobileApi | null {
   // the editor boots, and subsequent media-query events preserve those same nodes and session objects.
   if (t.tier) mountCompact(); else mountDesktop();
   setClasses();
+  const focusStep = () => (t.short ? stepPill : t.tier ? tabs.find(b => b.dataset.step === step) :
+    host.top.querySelector<HTMLElement>('.step-btn[aria-selected="true"]'))?.focus({ preventScroll: true });
   watchTier(q => matchMedia(q), next => {
     const wasCompact = !!t.tier;
     const focus = document.activeElement as HTMLElement | null;
+    const writing = (focus instanceof HTMLInputElement || focus instanceof HTMLTextAreaElement) && focus.dataset.shotText ? focus : null;
+    const caret = writing && [writing.selectionStart, writing.selectionEnd, writing.scrollTop] as const;
+    if (writing && next.tier && !t.tier) seg = 'story';
     t = next; setClasses();
     if (!!t.tier !== wasCompact) { if (t.tier) mountCompact(); else mountDesktop(); }
     else if (t.tier) { onStep(host.step()); markDialogs(); }
-    if (focus?.isConnected && focus.getClientRects().length) focus.focus({ preventScroll: true });
+    if (writing && t.tier) applySeg();
+    if (focus?.matches('.step-btn, .m-tab, .m-steppill')) { focusStep(); return; }
+    if (focus?.isConnected && focus.getClientRects().length) {
+      focus.focus({ preventScroll: true });
+      if (writing && caret) {
+        writing.setSelectionRange(caret[0], caret[1]);
+        writing.scrollTop = caret[2];
+        writing.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
   });
-  return { active: () => !!t.tier, onStep, placeObject };
+  return { active: () => !!t.tier, focusStep, onStep, placeObject };
 }

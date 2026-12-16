@@ -10,19 +10,19 @@ export const JOURNEY = [
   },
   {
     id: 'cast', title: 'Cast', action: 'Open cast images', promise: 'Give each object a cast image so it looks the same in every shot.',
-    points: ['Open an object and drop an image on it, or make one from a prompt.', 'A <b>design sheet</b> turns one image into front, side and back views.', 'Every shot that shows the object sends its cast image with the request.', 'A <b>still</b> previews the shot as a picture before you make a video.'],
+    points: ['Open an object and drop an image on it, or make one from a prompt.', 'A <b>design sheet</b> turns one image into front, side and back views.', 'Check which cast images the selected model accepts before you send them.', 'A <b>still</b> previews the shot as a picture before you make a video.'],
   },
   {
     id: 'shoot', title: 'Shoot', action: 'Go to Shoot', promise: 'Place the shot camera, choose a move and preview each shot.',
-    points: ['Pick a shot, then set <b>distance, height, angle and lens</b> and a <b>move</b>. The ⓘ next to Move shows each one.', '<b>▶ Preview</b> plays the shot through the shot camera; <b>C</b> looks through it.', '<b>Fly camera</b> records a hand-flown take with the keyboard, a gamepad or your phone.'],
+    points: ['Pick a shot, then set <b>distance, height, angle and lens</b> and a <b>move</b>. The ⓘ next to Move shows each one.', '<b>▶ Preview</b> plays the shot through the shot camera; <b>C</b> looks through it.', '<b>Fly camera</b> records a hand-flown take with the keyboard, a gamepad or your phone.', '<b>Make blockout</b> saves a silent clip locally. Choose <b>View blockout</b> to reopen it, then <b>Review in Cut</b>.'],
   },
   {
-    id: 'generate', title: 'Generate', action: 'Open Generate video', promise: 'Make the grey blockout clip, then a video model turns it into the shot.',
-    points: ['<b>Make blockout</b> records the shot camera’s grey clip. It is free and runs on your computer.', 'Choose a <b>video model</b>: some follow the blockout clip, others animate from stills.', 'The dialog lists every input and the estimated cost. Nothing runs until you tick the approval box.'],
+    id: 'generate', title: 'Generate', action: 'Open Generate video', promise: 'Optionally make a new take with a video model.',
+    points: ['Choose a <b>model</b> and where it runs. Some models follow a clip. Others animate from stills.', '<b>Make & quote</b> records a blockout first. With a current clip, choose <b>Review quote</b>.', 'Check inputs, destination and cost. Submission requires a separate approval.'],
   },
   {
     id: 'cut', title: 'Cut', action: 'Go to Cut', promise: 'Line up the shots, choose versions, trim and export the film.',
-    points: ['Shots play in order; drag a row to reorder.', 'Pick the <b>version</b> each shot uses and trim its <b>in</b> and <b>out</b>.', '<b>In cut</b> keeps or leaves out a shot; the seam compares blockout and generated.', '<b>Export film</b> writes one MP4 in shot order.'],
+    points: ['Drag rows to reorder a simple cut. If a custom order is saved, playback and export keep that order.', 'Pick the <b>version</b> each shot uses and trim its <b>in</b> and <b>out</b>.', '<b>In cut</b> keeps or leaves out a shot; the seam compares blockout and generated.', '<b>Export film</b> writes one silent MP4 in cut order. Choose <b>Download</b> for a copy.'],
   },
 ] as const;
 
@@ -93,14 +93,14 @@ export function openJourney({ stage, context, actions = {} }: GuideOptions = {})
   const dlg = h('dialog', { id: 'journey-dialog', class: 'journey-dialog', 'aria-labelledby': 'journey-title' },
     h('div', { class: 'dialog-head' }, h('h2', { id: 'journey-title' }, 'How video-lab works'), h('button', { class: 'btn ghost sm', type: 'button', 'aria-label': 'Close guide', onclick: () => dlg.close() }, 'Close')),
     h('div', { class: 'dialog-body' },
-      h('p', { class: 'journey-intro' }, 'Build → Cast → Shoot → Generate → Cut. Start anywhere. This guide only opens controls: it never edits your project or starts a generation.'),
+      h('p', { class: 'journey-intro' }, 'Build → Shoot → Cut. You can record and export locally without an account. Cast images and generation are optional. Guide buttons open controls without changing your project.'),
       context ? h('p', { class: 'journey-context' }, context) : null,
       h('ol', { class: 'journey-steps' }, ...rows),
       h('details', { class: 'journey-boundaries' }, h('summary', {}, 'Other ways to work, costs and limits'),
         h('dl', {},
-          h('dt', {}, 'Claude'), h('dd', {}, 'Add video-lab to Claude Code as an MCP server (see “Works with Claude” on the home page) and direct the scene in chat. Claude edits the same project you see.'),
+          h('dt', {}, 'Claude'), h('dd', {}, 'Add video-lab to Claude Code as an MCP server (see “Direct in chat with Claude” on the home page) and direct the scene in chat. Claude edits the same project you see.'),
           h('dt', {}, 'Gamepad and phone'), h('dd', {}, 'Fly camera works with the keyboard, any standard gamepad (two stick layouts) or your phone held like a camera. Pair the phone once by scanning a QR code.'),
-          h('dt', {}, 'Costs'), h('dd', {}, 'Blockouts are free. A still is a few cents; a 5 s video is about a dollar. Nothing is charged without the approval box, and the dialog shows the estimate first.'),
+          h('dt', {}, 'Costs'), h('dd', {}, 'Blockouts have no AI charge. Partner models can cost money even through Local ComfyUI. Nothing is charged without the approval box. Check the estimate and any unknown costs first.'),
           h('dt', {}, 'Limits'), h('dd', {}, 'Models that animate from stills do not see your camera move, so check each result against its blockout in Cut. Your work saves automatically; project export keeps the project and its media together.')),
         h('div', { class: 'ex-devices' }, gamepadDiagram('game'), gamepadDiagram('drone'), phoneDiagram(), phonePairDiagram()))));
   // Keep workspace undo/transform shortcuts out of this read-only modal; native Tab/Escape still work.

@@ -14,7 +14,17 @@
     </script>
   </head>
   <body>
-    <div class="ws" id="app"></div>
+    <style>
+      /* Visible while the editor bundle and project load, even before the workspace CSS arrives. */
+      #opening { position: fixed; inset: 0; z-index: 100; display: grid; place-content: center; justify-items: center; gap: 12px;
+        background: var(--paper, #211927); color: var(--ink, #F0EFED); font: 500 15px/1.5 var(--font, system-ui, sans-serif); }
+      [data-theme="light"] #opening { background: var(--paper, #F0EFED); color: var(--ink, #211927); }
+    </style>
+    <div id="opening" role="status">
+      <img src="/favicon.svg" width="36" height="36" alt="" />
+      <span>Opening Video Lab…</span>
+    </div>
+    <div class="ws" id="app" inert></div>
     <script type="module" src="/src/director-entry.ts"></script>
   </body>
 </html>

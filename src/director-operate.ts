@@ -4,6 +4,7 @@
 import './director-operate.css';
 import './director-aim-sources';
 import { h } from './director-common';
+import { preferences } from './director-preferences';
 import { aimSources, createAimSource } from './director-aim';
 import type { AimSource, Quat } from './director-aim';
 import { isSeeded, pickPad, padsNow } from './director-aim-sources';
@@ -39,8 +40,8 @@ export type OperateHost = {
 type Pass = 'position' | 'aim';
 type Phase = 'off' | 'live' | 'review';
 const LOOK = 8; // metres ahead for look points
-const store = (k: string, d: string) => localStorage.getItem('previs.operate.' + k) ?? d;
-const save = (k: string, v: string) => localStorage.setItem('previs.operate.' + k, v);
+const store = (k: string, d: string) => preferences.getItem('previs.operate.' + k) ?? d;
+const save = (k: string, v: string) => preferences.setItem('previs.operate.' + k, v);
 
 let host: OperateHost;
 const opts = {
